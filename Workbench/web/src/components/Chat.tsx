@@ -12,6 +12,7 @@ import { Markdown } from './Markdown'
 import { AgentMark, ErrorLine, IconButton } from './ui'
 import { TypewriterMarkdown } from './TypewriterMarkdown'
 import { UserInputCard } from './UserInputCard'
+import { PlanCard } from './PlanCard'
 import { permissionLabels, PermissionPicker } from './PermissionPicker'
 import { copyText } from '../lib/clipboard'
 import { deliveryIsLocked, editableStoppedMessage, emptyOutgoing, pendingFollowUpQuestion, pendingReceipt } from '../store/outgoing'
@@ -406,7 +407,8 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
   const latest = turns.at(-1)?.[0].item
   const latestReceipt = transcript.receipts.at(-1)
   const activeTurn = latestReceipt?.state === 'active' ? latestReceipt.turnId || latest?.turnId : seat.running && latest?.turnId
-  const hasContent = turns.length > 0 || unboundFailures.length > 0
+  const plan = transcript.plan
+  const hasContent = turns.length > 0 || unboundFailures.length > 0 || !!plan?.steps.length
 
   useLayoutEffect(() => {
     const list = scroller.current
@@ -418,7 +420,7 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
     }
     previousOptimistic.current = current
     if (list && follow.current && !returning.current) list.scrollTop = list.scrollHeight
-  }, [turns, unboundFailures, collapseSteps, optimistic])
+  }, [turns, unboundFailures, collapseSteps, optimistic, plan])
 
   useLayoutEffect(() => {
     const element = content.current
@@ -483,6 +485,7 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
           editableItemId={entries.some(({ item }) => item.itemId === editableItemId) ? editableItemId : undefined}
           historical={index < turns.length - 1 && !entries.some(({ item }) => inProgress(item))} />)}
         {unboundFailures.map((receipt) => <Receipt key={`${receipt.seatId}:${receipt.clientRequestId}`} receipt={receipt} routeSeatId={seat.id} workbench={workbench} online={online} />)}
+        {!!plan?.steps.length && <PlanCard key={plan.turnId} steps={plan.steps} title="计划" />}
       </div>}
     </div>
     {away && hasContent && <div className="timeline-return"><button type="button" onClick={returnToBottom}>回到底部<ArrowDown size={14} /></button></div>}

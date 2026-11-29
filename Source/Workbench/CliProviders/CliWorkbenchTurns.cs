@@ -33,6 +33,12 @@ internal sealed class CliWorkbenchTurn
 
     public Task StartedAsync() => EmitAsync(WorkbenchEventTypes.TurnStarted, "", new { clientRequestId = Request.ClientRequestId });
 
+    public Task PlanAsync(JsonElement Entries, string TextField)
+    {
+        var StepList = WorkbenchPlans.ReadSteps(Entries, TextField);
+        return StepList is null ? Task.CompletedTask : EmitAsync(WorkbenchEventTypes.PlanUpdated, "", new WorkbenchPlan(Id, StepList));
+    }
+
     public async Task DeltaAsync(string Type, string ItemId, string Delta)
     {
         if (Delta.Length == 0) return;

@@ -255,6 +255,7 @@ public sealed partial class WorkbenchGatewayServer
         if (replaceItems)
         {
             if (Plan.Rebound && Previous is not null && Store is WorkbenchSessionStore Database) Database.ResetReceiptsForRebind(Previous);
+            if (Plan.Rebound) Store.SavePlan(Seat.Id, null);
             Store.SaveSeat(Seat with { UpdatedAt = DateTimeOffset.UtcNow });
             ReplaceSeatHistory(Seat.Id, Items ?? []);
             EventList.Add(Append(Seat.Id, "", "", WorkbenchEventTypes.Snapshot, (seq, _) =>

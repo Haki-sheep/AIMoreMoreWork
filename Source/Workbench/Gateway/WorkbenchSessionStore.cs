@@ -88,6 +88,8 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
             CREATE TABLE IF NOT EXISTS transcript_items(
                 seat_id TEXT NOT NULL REFERENCES seats(id) ON DELETE CASCADE, item_id TEXT NOT NULL,
                 seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(seat_id, item_id));
+            CREATE TABLE IF NOT EXISTS seat_plans(
+                seat_id TEXT PRIMARY KEY REFERENCES seats(id) ON DELETE CASCADE, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS command_receipts(
                 seat_id TEXT NOT NULL REFERENCES seats(id) ON DELETE CASCADE, client_request_id TEXT NOT NULL,
                 seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(seat_id, client_request_id));
@@ -260,6 +262,18 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
 
     public List<WorkbenchTranscriptItem> ListItems(string SeatId) =>
         Query<WorkbenchTranscriptItem>("SELECT data FROM transcript_items WHERE seat_id=$seat ORDER BY rowid", ("$seat", SeatId));
+
+    public WorkbenchPlan? ReadPlan(string SeatId) =>
+        Query<WorkbenchPlan>("SELECT data FROM seat_plans WHERE seat_id=$seat", ("$seat", SeatId)).SingleOrDefault();
+
+    public void SavePlan(string SeatId, WorkbenchPlan? Plan)
+    {
+        if (Plan is null) Execute("DELETE FROM seat_plans WHERE seat_id=$seat", ("$seat", SeatId));
+        else Execute("""
+            INSERT INTO seat_plans(seat_id,data) VALUES($seat,$data)
+            ON CONFLICT(seat_id) DO UPDATE SET data=excluded.data
+            """, ("$seat", SeatId), ("$data", Serialize(Plan)));
+    }
 
     internal WorkbenchTranscriptItem? FindItem(string SeatId, string ItemId) =>
         Query<WorkbenchTranscriptItem>("SELECT data FROM transcript_items WHERE seat_id=$seat AND item_id=$id", ("$seat", SeatId), ("$id", ItemId)).SingleOrDefault();

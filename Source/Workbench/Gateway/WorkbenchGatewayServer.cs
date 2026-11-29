@@ -900,7 +900,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             ItemList = ItemList.Select(AntigravityWorkbenchHistory.NormalizeSystemNotice).ToList();
         bool deliveryUnknownPending = ReceiptList.Any(Receipt => Receipt.State == eWorkbenchCommandState.DeliveryUnknown) ||
             FindDeliveryUnknownRequestId(Seat, Seat.ExternalSessionId, ReceiptList) is not null;
-        return new(WithActiveTurn(Seat), ItemList, ReceiptList, Store.CurrentWatermark(SeatId), deliveryUnknownPending);
+        return new(WithActiveTurn(Seat), ItemList, ReceiptList, Store.CurrentWatermark(SeatId), deliveryUnknownPending, Store.ReadPlan(SeatId));
     }
 
     private async Task<WorkbenchSeatSession> RenameSeatAsync(string SeatId, string Title, CancellationToken Cancellation)
@@ -1525,8 +1525,10 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             var EventList = new List<WorkbenchEventEnvelope>();
             Atomic(() =>
             {
+                WorkbenchToolDetail? CompletedTool = null;
                 EventList.Add(Append(SeatId, TurnId, Event.ItemId, Event.EventType,
-                    (seq, Timestamp) => ProjectProviderEvent(SeatId, TurnId, Event.ItemId, Event.EventType, Payload, seq, Timestamp)));
+                    (seq, Timestamp) => ProjectProviderEvent(SeatId, TurnId, Event.ItemId, Event.EventType, Payload, seq, Timestamp, out CompletedTool)));
+                if (CompletedTool is not null) RecordToolPlan(SeatId, TurnId, CompletedTool, EventList);
                 if (Event.EventType == WorkbenchEventTypes.TurnStarted)
                 {
                     if (FindItem(SeatId, Turn.UserItemId) is { } UserItem && UserItem.TurnId != TurnId)
@@ -1544,10 +1546,15 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         return Task.CompletedTask;
     }
 
-    private JsonElement ProjectProviderEvent(string SeatId, string TurnId, string ItemId, string EventType, JsonElement Payload, long Seq, DateTimeOffset Timestamp)
+    private JsonElement ProjectProviderEvent(string SeatId, string TurnId, string ItemId, string EventType, JsonElement Payload, long Seq,
+        DateTimeOffset Timestamp, out WorkbenchToolDetail? CompletedTool)
     {
+        CompletedTool = null;
         switch (EventType)
         {
+            case WorkbenchEventTypes.PlanUpdated:
+                var Plan = Payload.Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options) ?? throw new InvalidDataException("供应商计划为空");
+                return SavePlan(SeatId, Plan with { TurnId = TurnId });
             case WorkbenchEventTypes.TextDelta:
             case WorkbenchEventTypes.ReasoningDelta:
                 RequireItemId(ItemId);
@@ -1565,7 +1572,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 var Item = ItemData.Deserialize<WorkbenchTranscriptItem>(WorkbenchWireJson.Options) ?? throw new InvalidDataException("供应商 item 为空");
                 return WorkbenchWireJson.ToElement(Store.UpsertItem(Item with { ItemId = ItemId, SeatId = SeatId, TurnId = TurnId, Seq = Seq, UpdatedAt = Timestamp }));
             case WorkbenchEventTypes.ToolUpdate:
-                return ProjectToolUpdate(SeatId, TurnId, ItemId, Payload, Seq, Timestamp);
+                return ProjectToolUpdate(SeatId, TurnId, ItemId, Payload, Seq, Timestamp, out CompletedTool);
             case WorkbenchEventTypes.ApprovalRequested:
             case WorkbenchEventTypes.ApprovalResolved:
                 RequireItemId(ItemId);
@@ -1587,8 +1594,10 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         }
     }
 
-    private JsonElement ProjectToolUpdate(string SeatId, string TurnId, string ItemId, JsonElement Payload, long Seq, DateTimeOffset Timestamp)
+    private JsonElement ProjectToolUpdate(string SeatId, string TurnId, string ItemId, JsonElement Payload, long Seq, DateTimeOffset Timestamp,
+        out WorkbenchToolDetail? CompletedTool)
     {
+        CompletedTool = null;
         RequireItemId(ItemId);
         var Previous = FindItem(SeatId, ItemId);
         var PreviousTool = Previous?.Tool;
@@ -1630,7 +1639,10 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             : Tool.IsError ? eWorkbenchItemStatus.Failed : Previous?.Status ?? eWorkbenchItemStatus.Running;
         var Updated = new WorkbenchTranscriptItem(ItemId, SeatId, TurnId, eWorkbenchItemKind.ToolCall, eStatus, Text, Tool, null, Seq, Timestamp);
         if (Previous is null || (Updated with { Seq = Previous.Seq, UpdatedAt = Previous.UpdatedAt }) != Previous)
+        {
             Store.UpsertItem(Updated);
+            if (eStatus == eWorkbenchItemStatus.Completed && !Tool.IsError) CompletedTool = Tool;
+        }
 
         string? Delta = null;
         string? Replacement = null;
@@ -1661,6 +1673,23 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             outputDelta = Delta,
             outputTruncated = Output.EndsWith(ToolOutputTruncatedMarker, StringComparison.Ordinal) && Output != PriorOutput ? (bool?)true : null
         });
+    }
+
+    private JsonElement SavePlan(string SeatId, WorkbenchPlan Plan)
+    {
+        Store.SavePlan(SeatId, Plan.Steps.Count == 0 ? null : Plan);
+        return WorkbenchWireJson.ToElement(Plan);
+    }
+
+    private void RecordToolPlan(string SeatId, string TurnId, WorkbenchToolDetail Tool, List<WorkbenchEventEnvelope> EventList)
+    {
+        if (!WorkbenchPlans.IsTaskTool(Tool.Name)) return;
+        var eProvider = RequireSeat(SeatId).Provider;
+        var Previous = Store.ReadPlan(SeatId);
+        var StepList = WorkbenchPlans.ReadTool(eProvider, Tool, Previous);
+        if (StepList is null || Previous is not null && Previous.TurnId == TurnId && Previous.Steps.SequenceEqual(StepList)) return;
+        EventList.Add(Append(SeatId, TurnId, "", WorkbenchEventTypes.PlanUpdated,
+            (_, _) => SavePlan(SeatId, new(TurnId, StepList))));
     }
 
     private static string AppendToolOutput(string PriorOutput, ReadOnlySpan<char> Fragment)
@@ -1971,7 +2000,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         return Encode(new
         {
             type = "seat.snapshot", seat = Snapshot.Seat, items = Snapshot.Items, receipts = Snapshot.Receipts,
-            watermarkSeq = Snapshot.WatermarkSeq, deliveryUnknownPending = Snapshot.DeliveryUnknownPending
+            watermarkSeq = Snapshot.WatermarkSeq, deliveryUnknownPending = Snapshot.DeliveryUnknownPending, plan = Snapshot.Plan
         });
     }
 

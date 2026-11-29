@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
+using System.Net.WebSockets;
 using System.Text.Json;
 using CodexInstanceManager;
 using CodexInstanceManager.Workbench;
@@ -83,6 +84,11 @@ internal static partial class WorkbenchTests
                             Send @{id=$rpc.id;result=@{turn=@{id=$turnId;status='inProgress'}}}
                             switch ($data.input[0].text) {
                                 'complete' {
+                                    $plan = @(@{step='Inspect project';status='inProgress'}, @{step='Run tests';status='pending'})
+                                    Send @{method='turn/plan/updated';params=@{threadId=$threadId;turnId=$turnId;explanation=$null;plan=$plan}}
+                                    $plan[0].status = 'completed'
+                                    $plan[1].status = 'inProgress'
+                                    Send @{method='turn/plan/updated';params=@{threadId=$threadId;turnId=$turnId;explanation=$null;plan=$plan}}
                                     foreach ($phase in @('commentary','final_answer')) {
                                         $answer = @{type='agentMessage';id=$phase;text='';phase=$phase}
                                         Send @{method='item/started';params=@{threadId=$threadId;turnId=$turnId;item=$answer}}
@@ -90,6 +96,10 @@ internal static partial class WorkbenchTests
                                         $answer.text = $phase
                                         Send @{method='item/completed';params=@{threadId=$threadId;turnId=$turnId;item=$answer}}
                                     }
+                                    EndTurn $threadId $turnId 'completed'
+                                }
+                                'clear-plan' {
+                                    Send @{method='turn/plan/updated';params=@{threadId=$threadId;turnId=$turnId;explanation=$null;plan=@()}}
                                     EndTurn $threadId $turnId 'completed'
                                 }
                                 'fail' { EndTurn $threadId $turnId 'failed' }
@@ -268,6 +278,33 @@ internal static partial class WorkbenchTests
             await WaitReviewCompletedAsync(Store, seatId, "close-question");
             Check(Store.ListItems(seatId).Last(Item => Item.UserInput is not null).Status == eWorkbenchItemStatus.Cancelled,
                 "Codex non-blocking cancellation is consumed while the user-input card is pending");
+
+            await SendReviewJsonAsync(Http, HttpMethod.Post, path + "/messages", new { clientRequestId = "with-plan", prompt = "complete" }, HttpStatusCode.Accepted);
+            await WaitReviewCompletedAsync(Store, seatId, "with-plan");
+            var PlanList = Store.ListEventsAfter(seatId, 0).Where(Event => Event.EventType == WorkbenchEventTypes.PlanUpdated)
+                .Select(Event => Event.Payload.Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options)!).ToList();
+            Check(PlanList.Count == 2 && PlanList[0].Steps.Select(Step => Step.Id).SequenceEqual(PlanList[1].Steps.Select(Step => Step.Id)) &&
+                PlanList[0].Steps.Select(Step => Step.Status).SequenceEqual(new[] { "in_progress", "pending" }) &&
+                PlanList[1].Steps.Select(Step => Step.Status).SequenceEqual(new[] { "completed", "in_progress" }),
+                "Codex native plan frames retain step identity while normalizing the status updates");
+            var PlanHistory = await GetJsonAsync(Http, path + "/history");
+            Check(PlanHistory.GetProperty("plan").GetProperty("steps")[1].GetProperty("text").GetString() == "Run tests",
+                "history snapshots return the latest plan after the round finishes");
+            using (var Ws = new ClientWebSocket())
+            {
+                await Ws.ConnectAsync(new($"ws://127.0.0.1:{Gateway.BaseUri.Port}/ws/v1?token={Gateway.SessionToken}"), Deadline.Token);
+                await SendWsAsync(Ws, new { type = "subscribe", seatId, afterSeq = 0 });
+                var PlanSnapshot = await ReadWsUntilAsync(Ws, Frame => Frame.GetProperty("type").GetString() == "seat.snapshot", TimeSpan.FromSeconds(5));
+                Check(PlanSnapshot.GetProperty("plan").Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options)?.Steps.SequenceEqual(PlanList[1].Steps) == true,
+                    "WebSocket snapshot restores the persisted plan");
+            }
+            using (var Reopened = new WorkbenchSessionStore(Path.Combine(home, "user-input.sqlite")))
+                Check(Reopened.ReadPlan(seatId)?.Steps.SequenceEqual(PlanList[1].Steps) == true, "latest plan is persisted in the seat store");
+            await SendReviewJsonAsync(Http, HttpMethod.Post, path + "/messages", new { clientRequestId = "without-plan", prompt = "clear-plan" }, HttpStatusCode.Accepted);
+            await WaitReviewCompletedAsync(Store, seatId, "without-plan");
+            Check(!(await GetJsonAsync(Http, path + "/history")).TryGetProperty("plan", out _) &&
+                Store.ListEventsAfter(seatId, 0).Last(Event => Event.EventType == WorkbenchEventTypes.PlanUpdated).Payload.GetProperty("steps").GetArrayLength() == 0,
+                "an empty native plan clears both the live card and future snapshots");
         }
 
         async Task CheckSteeringAndEagerSessionAsync()

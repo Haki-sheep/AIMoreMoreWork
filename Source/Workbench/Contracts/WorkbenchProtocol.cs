@@ -16,6 +16,7 @@ public static class WorkbenchEventTypes
     public const string ReasoningDelta = "reasoning.delta";
     public const string ItemUpsert = "item.upsert";
     public const string ToolUpdate = "tool.update";
+    public const string PlanUpdated = "plan.updated";
     public const string ApprovalRequested = "approval.requested";
     public const string ApprovalResolved = "approval.resolved";
     public const string TurnStarted = "turn.started";
@@ -287,7 +288,11 @@ public sealed record WorkbenchSteerRequest(string ClientRequestId, string? Promp
     string? ExpectedTurnId = null);
 
 public sealed record WorkbenchHistoryResponse(WorkbenchSeatSession Seat, List<WorkbenchTranscriptItem> Items,
-    List<WorkbenchCommandReceipt> Receipts, long WatermarkSeq, bool DeliveryUnknownPending);
+    List<WorkbenchCommandReceipt> Receipts, long WatermarkSeq, bool DeliveryUnknownPending, WorkbenchPlan? Plan = null);
+
+public sealed record WorkbenchPlan(string TurnId, List<WorkbenchPlanStep> Steps);
+
+public sealed record WorkbenchPlanStep(string Id, string Text, string Status);
 
 public sealed record WorkbenchTranscriptItem(
     string ItemId,

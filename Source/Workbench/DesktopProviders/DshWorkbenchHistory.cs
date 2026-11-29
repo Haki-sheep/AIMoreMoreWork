@@ -120,12 +120,12 @@ internal static class DshWorkbenchHistory
                     yield return new(id, SeatId, TurnId, eWorkbenchItemKind.Reasoning, eStatus, reasoning, null, null, seq, Timestamp);
                 foreach (var Block in Message.DesktopField("content").ArrayItems().Where(Block => Block.DesktopText("type") == "tool-call"))
                     yield return Tool(SeatId, TurnId, seq, Timestamp, Block.DesktopText("id"), Block.DesktopText("name"),
-                        Block.DesktopText("arguments"), null, false, FindItem);
+                        Block.DesktopField("arguments").DesktopDisplay(), null, false, FindItem);
                 break;
             }
             case "tool/call":
                 yield return Tool(SeatId, TurnId, seq, Timestamp, Data.GetProperty("callId").GetString()!,
-                    Data.DesktopText("name"), Data.DesktopText("arguments"), null, false, FindItem);
+                    Data.DesktopText("name"), Data.DesktopField("arguments").DesktopDisplay(), null, false, FindItem);
                 break;
             case "tool/result":
             {

@@ -1,6 +1,6 @@
 import type {
   WorkbenchApprovalDetail, WorkbenchCommandReceipt, WorkbenchEventEnvelope, WorkbenchHistoryResponse,
-  WorkbenchItemKind, WorkbenchItemStatus, WorkbenchSeatSession, WorkbenchToolDetail, WorkbenchTranscriptItem,
+  WorkbenchItemKind, WorkbenchItemStatus, WorkbenchPlan, WorkbenchSeatSession, WorkbenchToolDetail, WorkbenchTranscriptItem,
 } from '../../../../Source/Workbench/Contracts/workbench.v1'
 
 export interface Transcript {
@@ -9,6 +9,7 @@ export interface Transcript {
   snapshotWatermark?: number
   snapshotVersion?: number
   deliveryUnknownPending?: boolean
+  plan?: WorkbenchPlan
   items: WorkbenchTranscriptItem[]
   receipts: WorkbenchCommandReceipt[]
   pending: Record<number, WorkbenchEventEnvelope>
@@ -59,6 +60,11 @@ function applyEvent(transcript: Transcript, event: WorkbenchEventEnvelope): Tran
   }
 
   switch (eventType) {
+    case 'plan.updated': {
+      const plan = payload as unknown as WorkbenchPlan
+      next.plan = plan.steps.length ? plan : undefined
+      break
+    }
     case 'text.delta':
     case 'reasoning.delta': {
       const delta = payload.delta ?? payload.text
@@ -173,7 +179,7 @@ export function mergeSnapshot(transcript: Transcript, snapshot: WorkbenchHistory
     .reduce(upsertReceipt, snapshot.receipts)
   return drain({
     ready: true, lastSeq: snapshot.watermarkSeq, snapshotWatermark: snapshot.watermarkSeq, snapshotVersion: (transcript.snapshotVersion ?? 0) + 1,
-    deliveryUnknownPending: snapshot.deliveryUnknownPending, items: snapshot.items.map(limitToolOutput), receipts,
+    deliveryUnknownPending: snapshot.deliveryUnknownPending, plan: snapshot.plan, items: snapshot.items.map(limitToolOutput), receipts,
     pending, seatUpdate: snapshot.seat, running: snapshot.seat.running,
     turnBoundarySeq: transcript.turnBoundarySeq, turnEndedSeq: transcript.turnEndedSeq,
   })

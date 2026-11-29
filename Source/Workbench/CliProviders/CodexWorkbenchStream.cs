@@ -60,6 +60,9 @@ internal sealed class CodexWorkbenchStream(JsonRpcStdioClient Rpc, CliWorkbenchT
         }
         switch (Message.Method)
         {
+            case "turn/plan/updated":
+                await Turn.PlanAsync(Data.Field("plan"), "step").ConfigureAwait(false);
+                break;
             case "serverRequest/resolved":
                 await UserInputs.CloseAsync(Turn, Data.Field("requestId")).ConfigureAwait(false);
                 break;

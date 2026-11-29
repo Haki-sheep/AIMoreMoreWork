@@ -57,6 +57,7 @@ export type WorkbenchEventType =
   | "reasoning.delta"
   | "item.upsert"
   | "tool.update"
+  | "plan.updated"
   | "approval.requested"
   | "approval.resolved"
   | "turn.started"
@@ -509,6 +510,21 @@ export interface WorkbenchHistoryResponse {
   receipts: WorkbenchCommandReceipt[];
   watermarkSeq: number;
   deliveryUnknownPending: boolean;
+  plan?: WorkbenchPlan;
+}
+
+export type WorkbenchPlanStepStatus = "pending" | "in_progress" | "completed";
+
+export interface WorkbenchPlanStep {
+  id: string;
+  text: string;
+  status: WorkbenchPlanStepStatus;
+}
+
+/** Full replacement payload for plan.updated. Empty steps clear the latest plan for the seat. */
+export interface WorkbenchPlan {
+  turnId: string;
+  steps: WorkbenchPlanStep[];
 }
 
 export interface WorkbenchSendMessageRequest {

@@ -260,7 +260,7 @@ internal sealed class DshWorkbenchTurn(WorkbenchSendRequest SendRequest, Func<Wo
             case "block-end":
                 var Block = Chunk.DesktopField("block");
                 if (Block.DesktopText("type") == "tool-call")
-                    await PublishToolAsync(Attempt, Block.GetProperty("id").GetString()!, Block.DesktopText("name"), Block.DesktopText("arguments"), true);
+                    await PublishToolAsync(Attempt, Block.GetProperty("id").GetString()!, Block.DesktopText("name"), Block.DesktopField("arguments").DesktopDisplay(), true);
                 break;
         }
     }

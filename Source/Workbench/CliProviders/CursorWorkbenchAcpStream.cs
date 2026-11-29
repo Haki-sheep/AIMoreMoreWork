@@ -49,6 +49,9 @@ internal sealed class CursorWorkbenchAcpStream
     {
         switch (Update.Text("sessionUpdate"))
         {
+            case "plan" when Turn is not null:
+                await Turn.PlanAsync(Update.Field("entries"), "content").ConfigureAwait(false);
+                break;
             case "agent_message_chunk":
                 await ReadChunkAsync(eWorkbenchItemKind.AssistantMessage, Update.Field("content")).ConfigureAwait(false);
                 break;

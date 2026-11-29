@@ -202,6 +202,9 @@ public interface IWorkbenchSessionStore : IDisposable
     void ReplaceItems(string SeatId, IReadOnlyList<WorkbenchTranscriptItem> ItemList);
     WorkbenchTranscriptItem UpsertItem(WorkbenchTranscriptItem Item);
 
+    WorkbenchPlan? ReadPlan(string SeatId);
+    void SavePlan(string SeatId, WorkbenchPlan? Plan);
+
     WorkbenchCommandReceipt? FindReceipt(string SeatId, string ClientRequestId);
     List<WorkbenchCommandReceipt> ListReceipts(string SeatId);
     WorkbenchCommandReceipt SaveReceipt(WorkbenchCommandReceipt Receipt);

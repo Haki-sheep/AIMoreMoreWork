@@ -1,8 +1,9 @@
 import { useId, useState } from 'react'
 import { Check, ChevronDown, ListChecks } from 'lucide-react'
+import type { WorkbenchPlanStep, WorkbenchPlanStepStatus } from '../types/workbench'
 
-export type PlanStepStatus = 'pending' | 'in_progress' | 'completed'
-export type PlanStep = { id: string; text: string; status: PlanStepStatus }
+export type PlanStepStatus = WorkbenchPlanStepStatus
+export type PlanStep = WorkbenchPlanStep
 
 const statusLabels: Record<PlanStepStatus, string> = { pending: '待开始', in_progress: '进行中', completed: '已完成' }
 

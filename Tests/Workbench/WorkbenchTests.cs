@@ -75,6 +75,8 @@ internal static partial class WorkbenchTests
             await TestV3CursorNativePermissionsAsync(Root, Check);
             Console.WriteLine("[wb] TestV3Codex...");
             await TestV3CodexAsync(Root, Check);
+            Console.WriteLine("[wb] TestPlanTools...");
+            await TestPlanToolsAsync(Root, Check);
             Console.WriteLine("[wb] TestUserInputFollowUp...");
             await TestUserInputFollowUpAsync(Root, Check);
             Console.WriteLine("[wb] TestV3Ecosystem...");
@@ -597,6 +599,7 @@ internal static partial class WorkbenchTests
         public Func<CancellationToken, Task>? BeforeProbe { get; set; }
         public Func<CancellationToken, Task>? BeforeTurnCompletion { get; set; }
         public Func<WorkbenchSendRequest, string?>? ReplyText { get; set; }
+        public List<(WorkbenchToolDetail Tool, eWorkbenchItemStatus Status)> ToolEventList { get; } = [];
         public eWorkbenchCommandState CompletionState { get; set; } = eWorkbenchCommandState.Completed;
         public Func<WorkbenchSendRequest, WorkbenchAttachmentValidationError?>? ImageValidator { get; set; }
         public Func<string, string, string?>? FormationModelResolver { get; set; }
@@ -659,6 +662,12 @@ internal static partial class WorkbenchTests
             string TurnId = "native-" + Request.ClientRequestId;
             await OnEvent(new(TurnId, "", WorkbenchEventTypes.TurnStarted, new { }));
             if (BeforeTurnCompletion is { } Complete) await Complete(Cancellation);
+            foreach (var (Tool, eStatus) in ToolEventList)
+            {
+                var Item = new WorkbenchTranscriptItem(Tool.CallId, Seat.Id, TurnId, eWorkbenchItemKind.ToolCall,
+                    eStatus, Tool.Name, Tool, null, 0, DateTimeOffset.UtcNow);
+                await OnEvent(new(TurnId, Item.ItemId, WorkbenchEventTypes.ToolUpdate, Item));
+            }
             if (ReplyText?.Invoke(Request) is { } reply)
             {
                 string itemId = "reply-" + Request.ClientRequestId;

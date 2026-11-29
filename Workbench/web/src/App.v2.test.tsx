@@ -11,10 +11,10 @@ import { defaultShortcuts, mergePreferencePatch } from './lib/preferences'
 import type { WorkbenchApi } from './lib/api'
 import { formationMembers } from './components/FormationSeats'
 import { TypewriterMarkdown } from './components/TypewriterMarkdown'
-import type { WorkbenchEcosystemResponse as EcosystemResponse, WorkbenchSendMessageResponse } from './types/workbench'
+import type { WorkbenchEcosystemResponse as EcosystemResponse, WorkbenchPlan, WorkbenchSendMessageResponse } from './types/workbench'
 import { createWorkbench } from './store/workbenchStore'
 import { emptyTranscript } from './store/transcript'
-import { bootstrap, group, item, otherSeat, seat, target, timestamp, workspace } from './test/fixtures'
+import { bootstrap, event, group, item, otherSeat, seat, target, timestamp, workspace } from './test/fixtures'
 import { TestSocket } from './test/TestSocket'
 
 const dialogPrototype = HTMLDialogElement.prototype
@@ -55,6 +55,38 @@ function openWorkbench(data: WorkbenchBootstrapResponse = bootstrap, api: Partia
 function sidebar() {
   return within(screen.getByRole('complementary', { name: '工作区与会话' }))
 }
+
+it('renders the latest plan above the composer and isolates snapshots and updates by seat', async () => {
+  vi.stubGlobal('WebSocket', TestSocket)
+  const workbench = createWorkbench({ ...createApi('test'), bootstrap: async () => bootstrap }, () => 'ws://127.0.0.1/ws/v1')
+  const firstPlan: WorkbenchPlan = { turnId: 'turn', steps: [
+    { id: 'review', text: 'Inspect the project', status: 'in_progress' }, { id: 'test', text: 'Run the tests', status: 'pending' },
+  ] }
+  const completed: WorkbenchPlan = { ...firstPlan, steps: firstPlan.steps.map((step) => ({ ...step, status: 'completed' })) }
+  render(<App workbench={workbench} />)
+  const socket = TestSocket.connections[0]
+  await act(async () => socket.open())
+  expect(screen.queryByRole('region', { name: '计划' })).toBeNull()
+  act(() => socket.receive({ type: 'seat.event', event: event(1, 'plan.updated', { ...firstPlan }, '') }))
+  const card = screen.getByRole('region', { name: '计划' })
+  expect(card.closest('.timeline')?.nextElementSibling?.classList.contains('composer-region')).toBe(true)
+  expect(within(card).getByText('Inspect the project').closest('li')?.getAttribute('aria-current')).toBe('step')
+
+  fireEvent.click(sidebar().getByRole('button', { name: 'Second seat' }))
+  expect(screen.queryByRole('region', { name: '计划' })).toBeNull()
+  act(() => socket.receive({ type: 'seat.snapshot', seat: otherSeat, items: [], receipts: [], watermarkSeq: 4,
+    deliveryUnknownPending: false, plan: { turnId: 'other-turn', steps: [{ id: 'prepare', text: 'Prepare another seat', status: 'pending' }] } }))
+  expect(within(screen.getByRole('region', { name: '计划' })).getByText('Prepare another seat')).toBeTruthy()
+  fireEvent.click(sidebar().getByRole('button', { name: seat.title }))
+  expect(within(screen.getByRole('region', { name: '计划' })).getByText('Inspect the project')).toBeTruthy()
+
+  act(() => socket.receive({ type: 'seat.snapshot', seat, items: [], receipts: [], watermarkSeq: 3, deliveryUnknownPending: false, plan: completed }))
+  act(() => socket.receive({ type: 'seat.event', event: event(2, 'plan.updated', { ...firstPlan }, '') }))
+  expect(within(screen.getByRole('region', { name: '计划' })).getByText('2/2')).toBeTruthy()
+  act(() => socket.receive({ type: 'seat.event', event: event(4, 'plan.updated', { turnId: 'turn', steps: [] }, '') }))
+  expect(screen.queryByRole('region', { name: '计划' })).toBeNull()
+  expect(workbench.store.getState().transcripts[otherSeat.id].plan?.turnId).toBe('other-turn')
+})
 
 it('submits a native selection and private custom answer through the question card', async () => {
   const answerUserInput = vi.fn<WorkbenchApi['answerUserInput']>(async () => {})
