@@ -68,6 +68,8 @@ internal static class RelayTests
     #region Verification
     private static async Task VerifyAsync()
     {
+        VerifyWorkerReportContract();
+        VerifyLegacyReviewDefaults();
         string Root = Path.Combine(Path.GetTempPath(), "CodexMgrRelayTests-" + Guid.NewGuid().ToString("N"));
         var Store = new RelayStore(Root);
         var Bridge = new FakeBridge();
@@ -146,6 +148,7 @@ internal static class RelayTests
         await RelayCleanupTests.RunAsync();
         await VerifyMcpAsync();
         await VerifyHostFlowAsync(Path.Combine(Root, "host"));
+        await VerifyWorkerSelfReportsAsync(Path.Combine(Root, "worker-self"));
         await VerifyFrameLimitAsync();
         VerifyInstallation(Root, Channel);
         for (int Index = 0; Index < RelayLimits.PageSize + 3; Index++) Store.Save(new RelayTask { RequestKey = "page-" + Index, Title = "分页", State = eRelayState.Accepted, Instructions = new string('x', RelayLimits.MaxTextLength) });
@@ -277,6 +280,11 @@ internal static class RelayTests
         Require(ResponseList.Length == 2 && Initialize.RootElement.GetProperty("result").GetProperty("protocolVersion").GetString() == "2025-06-18", "MCP handshake handles notifications without bogus responses");
         var ToolList = Catalog.RootElement.GetProperty("result").GetProperty("tools");
         Require(ToolList.GetArrayLength() == 23 && new[] { "agent_start", "relay_progress", "agent_open", "agent_resume", "agent_cleanup", "agent_inbox", "dsh_create", "dsh_rename", "dsh_send", "dsh_reply" }.All(Name => ToolList.EnumerateArray().Any(Item => Item.GetProperty("name").GetString() == Name)), "MCP exposes inbox and DSH desktop session operations alongside existing relay contracts");
+        var StartSchema = ToolList.EnumerateArray().Single(Item => Item.GetProperty("name").GetString() == "agent_start").GetProperty("inputSchema");
+        string reviewSchema = StartSchema.GetProperty("properties").GetProperty("review_mode").GetRawText();
+        Require(new[] { "caller_subagent", "caller_direct", "worker_self" }.All(Mode => reviewSchema.Contains(Mode, StringComparison.Ordinal)) &&
+            StartSchema.GetProperty("required").EnumerateArray().All(Item => Item.GetString() != "review_mode"),
+            "MCP agent_start advertises all optional review modes");
         using var Metadata = JsonDocument.Parse("{\"x-codex-turn-metadata\":\"{\\\"thread_id\\\":\\\"bound-thread\\\"}\"}");
         Require(RelayMcp.ReadThreadId(Metadata.RootElement) == "bound-thread", "thread ownership comes from Codex executor metadata");
     }
@@ -302,27 +310,141 @@ internal static class RelayTests
         var Dispatch = await CallMcpAsync("main", "main-thread", "relay_dispatch", new { request_id = "wire-1", title = "协议回环", instructions = "执行固定操作", acceptance = Acceptance }, PipeName);
         string TaskId = Dispatch.GetProperty("task_id").GetString()!;
         Require(Store.Get(TaskId).State == eRelayState.Running, "MCP metadata crosses actual named-pipe host and dispatches task");
+        await CallMcpAsync("worker", "worker-thread", "relay_progress", new
+        {
+            task_id = TaskId, stage = "started", now = "读取输入", done = new[] { "核对路径" }, left = new[] { "核对产物" }, files = new[] { "input.txt" }
+        }, PipeName);
+        var Started = Store.Get(TaskId);
+        Require(Started.ProgressNow == "读取输入" && Started.ProgressDoneList.SequenceEqual(new[] { "核对路径" }) &&
+            Started.ProgressLeftList.SequenceEqual(new[] { "核对产物" }) && Started.ProgressFileList.SequenceEqual(new[] { "input.txt" }),
+            "direct fields round-trip from MCP to the ledger");
+        var Embedded = new { task_id = TaskId, stage = "progress", message = """{"now":"核对产物","done":["读取输入"],"left":[],"files":["output.txt"]}""" };
+        await CallMcpAsync("worker", "worker-thread", "relay_progress", Embedded, PipeName);
+        var Updated = Store.Get(TaskId);
+        Require(Updated.ProgressNow == "核对产物" && Updated.ProgressMessage == "核对产物" &&
+            Updated.ProgressDoneList.SequenceEqual(new[] { "读取输入" }) && Updated.ProgressLeftList.Count == 0 &&
+            Updated.ProgressFileList.SequenceEqual(new[] { "output.txt" }), "compact JSON message produces a fresh structured snapshot");
+        await CallMcpAsync("worker", "worker-thread", "relay_progress", Embedded, PipeName);
+        Require(Store.Get(TaskId).ProgressAt == Updated.ProgressAt && Store.Get(TaskId).EventList.Count == Updated.EventList.Count,
+            "same compact snapshot is idempotent");
+        bool invalidFieldsRejected = false;
+        try { await Coordinator.ProgressAsync("worker", "worker-thread", TaskId, "progress", """{"done":[12]}"""); }
+        catch (InvalidDataException) { invalidFieldsRejected = true; }
+        Require(invalidFieldsRejected && Store.Get(TaskId).ProgressAt == Updated.ProgressAt,
+            "invalid compact fields fail before writing progress");
+        await CallMcpAsync("worker", "worker-thread", "relay_progress", new { task_id = TaskId, stage = "progress", message = "纯文本进度仍可用" }, PipeName);
+        var Plain = Store.Get(TaskId);
+        Require(Plain.ProgressMessage == "纯文本进度仍可用" && Plain.ProgressNow.Length == 0 && Plain.ProgressDoneList.Count == 0 &&
+            Bridge.SentList.Count == 1, "plain progress remains readable and does not wake the caller");
         var Returned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Coordinator.Changed += () => { if (Store.Get(TaskId).State == eRelayState.Returned) Returned.TrySetResult(); };
-        string Summary = new string('结', 639) + "😺" + new string('果', RelayLimits.MaxTextLength - 641);
+        string Summary = new string('结', 119) + "😺" + new string('果', RelayLimits.MaxTextLength - 121);
         var ArtifactList = new[] { Path.Combine(Root, "完整产物.txt") };
-        var Report = new { task_id = TaskId, outcome = "completed", summary = Summary, artifacts = ArtifactList };
+        var Report = new
+        {
+            task_id = TaskId, outcome = "completed", summary = Summary, artifacts = ArtifactList,
+            review = new { passed = true, feedback = "回环审核通过" }
+        };
         var Reports = await Task.WhenAll(
             CallMcpAsync("worker", "worker-thread", "relay_report", Report, PipeName),
             CallMcpAsync("worker", "worker-thread", "relay_report", Report, PipeName));
         await Returned.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Require(Reports.Length == 2 && Bridge.SentList.Count == 2, "concurrent callbacks through separate pipe clients cause one main wakeup");
         string Prompt = Bridge.SentList[1].Prompt;
-        Require(Prompt.Length < 2000 && Prompt.Contains(new string('结', 639) + "…") && Prompt.Contains("agent_task task_id=" + TaskId) &&
+        Require(Prompt.Length < 400 && Prompt.Contains(new string('结', 119) + "…") && Prompt.Contains("task_id=" + TaskId) &&
+            Prompt.Contains("outcome=completed") && Prompt.Contains("artifact_count=1") && Prompt.Contains("agent_task") && Prompt.Contains("relay_accept") &&
             !Prompt.Contains(ArtifactList[0]) && !Prompt.Contains(Acceptance[..100]), "long return wakes main with a compact UTF-16-safe preview and result lookup");
         var Saved = Store.Get(TaskId);
-        Require(Saved.Result == Summary && Saved.ArtifactList.SequenceEqual(ArtifactList) && Saved.Acceptance == Acceptance,
+        Require(Saved.Result == Summary && Saved.ArtifactList.SequenceEqual(ArtifactList) && Saved.Acceptance == Acceptance &&
+            Saved.Review is { Passed: true, Feedback: "回环审核通过" },
             "long callback and original acceptance are retained in the ledger");
         await CallMcpAsync("main", "main-thread", "relay_accept", new { task_id = TaskId }, PipeName);
         Require(Store.Get(TaskId).State == eRelayState.Accepted, "full MCP dispatch-report-accept roundtrip persists final acceptance");
     }
 
-    private static async Task<JsonElement> CallMcpAsync(string InstanceId, string ThreadId, string Tool, object Arguments, string PipeName)
+    private static void VerifyWorkerReportContract()
+    {
+        const string first = """{"outcome":"needs_decision","summary":"初稿","artifacts":[]}""";
+        const string last = """{"outcome":"completed","summary":"完成喵～","artifacts":[],"review":{"passed":true,"feedback":"检查通过"}}""";
+        var Report = RelayWorkerReport.Parse($"执行记录 <mm-report>{first}</mm-report>\n最后结论喵～\n<mm-report>{last}</mm-report>", "fixture");
+        Require(Report.Summary == "完成喵～" && Report.Review is { Passed: true, Feedback: "检查通过" }, "the last report envelope wins and carries structured review");
+        Require(RelayWorkerReport.Parse("结果如下喵～\n```json\n" + last + "\n```\n交给主会话验收", "fixture").Summary == Report.Summary &&
+            RelayWorkerReport.Parse("{待核对}\n最终 " + last, "fixture").Review == Report.Review,
+            "legacy fenced and trailing JSON can carry nested review alongside narration");
+        Require(RelayWorkerReport.Parse("""{"Outcome":"completed","Summary":"<mm-report>只是正文</mm-report>","Artifacts":[]}""", "fixture").Review is null,
+            "legacy JSON remains case insensitive and literal tags are valid inside it");
+        bool rejected = false;
+        try { RelayWorkerReport.Parse($"<mm-report>{first}</mm-report>\n<mm-report>坏回报</mm-report>", "fixture"); }
+        catch (InvalidDataException) { rejected = true; }
+        Require(rejected, "malformed final envelope cannot accidentally return an earlier draft");
+    }
+
+    private static async Task VerifyWorkerSelfReportsAsync(string Root)
+    {
+        var Store = new RelayStore(Root);
+        var Bridge = new FakeBridge();
+        using var Coordinator = new RelayCoordinator(Store, Bridge);
+        await Coordinator.ConfigureAsync(CreateChannel(Root));
+
+        Task<RelayTask> Dispatch(string Key) => Coordinator.DispatchAsync("main", "main-thread", Key,
+            "审核策略回归", "修改夹具", "执行固定验收", ReviewMode: "worker_self");
+
+        var TaskItem = await Dispatch("valid-review");
+        string prompt = Bridge.SentList.Single().Prompt;
+        Require(TaskItem.ReviewMode == "worker_self" && prompt.Contains("worker_self") && prompt.Contains("只读叶子") &&
+            prompt.Contains("原验收标准") && prompt.Contains("执行固定验收") && prompt.Contains("diff") &&
+            prompt.Contains("验证证据") && prompt.Contains("review") &&
+            prompt.Contains("subagent_max=0 session_max=0 cross_agent_max=0") && !prompt.Contains("review=passed"),
+            "worker_self instructs an independent read-only leaf to review the original criteria, diff and verification before reporting");
+        int eventCount = Store.Get(TaskItem.Id).EventList.Count;
+        foreach (var InvalidReview in new RelayReviewReport?[] { null, new(false, "验收不通过"), new(true, ""), new(true, " \t") })
+        {
+            await RejectAsync(() => Coordinator.ReportAsync("worker", "worker-thread", TaskItem.Id, "completed", "结果已生成", new(),
+                Review: InvalidReview), "worker_self rejects completion without passing review evidence", "worker_self");
+            var Unchanged = Store.Get(TaskItem.Id);
+            Require(Unchanged.State == eRelayState.Running && Unchanged.Outcome.Length == 0 && Unchanged.Review is null &&
+                Unchanged.EventList.Count == eventCount && Bridge.SentList.Count == 1,
+                "invalid worker_self report leaves the task and desktop notifications unchanged");
+        }
+        var Evidence = new RelayReviewReport(true, "逐项核对原验收标准与实际输出");
+        string pipeName = "MmCodexMgr-Review-" + Guid.NewGuid().ToString("N");
+        using var Host = new RelayHost(Coordinator, pipeName);
+        var Report = new { task_id = TaskItem.Id, outcome = "completed", summary = "结果已生成", artifacts = Array.Empty<string>() };
+        await RejectAsync(() => CallMcpAsync("worker", "worker-thread", "relay_report", Report, pipeName),
+            "the named-pipe host rejects a completion without worker-side review", "worker_self");
+        var Corrected = new { Report.task_id, Report.outcome, Report.summary, Report.artifacts, review = new { passed = Evidence.Passed, feedback = Evidence.Feedback } };
+        var Notification = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Coordinator.Changed += () => { if (Store.Get(TaskItem.Id).State == eRelayState.Returned) Notification.TrySetResult(); };
+        await Task.WhenAll(CallMcpAsync("worker", "worker-thread", "relay_report", Corrected, pipeName),
+            CallMcpAsync("worker", "worker-thread", "relay_report", Corrected, pipeName));
+        await Notification.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var Saved = Store.Get(TaskItem.Id);
+        Require(Saved.State == eRelayState.Returned && Saved.Outcome == "completed" && Saved.ReviewMode == "worker_self" && Saved.Review == Evidence &&
+            Bridge.SentList.Last().Prompt.Contains("review=passed") && Bridge.SentList.Count == 2,
+            "concurrent corrected reports persist passing evidence and wake the caller once");
+        await Coordinator.ReviewAsync("main", "main-thread", TaskItem.Id);
+        Require(Store.Get(TaskItem.Id).State == eRelayState.Accepted, "the caller can accept a reviewed result");
+
+        foreach (string outcome in new[] { "needs_decision", "failed" })
+        {
+            var Incomplete = await Dispatch(outcome);
+            await Coordinator.ReportAsync("worker", "worker-thread", Incomplete.Id, outcome, "保留未完成原因", new());
+            var Returned = Store.Get(Incomplete.Id);
+            Require(Returned.State == eRelayState.Returned && Returned.Outcome == outcome && Returned.Review is null &&
+                Bridge.SentList.Last().Prompt.Contains("outcome=" + outcome) && !Bridge.SentList.Last().Prompt.Contains("review=passed"),
+                "incomplete worker_self result returns without a passing review marker");
+        }
+    }
+
+    private static void VerifyLegacyReviewDefaults()
+    {
+        Require(JsonSerializer.Deserialize<RelayTask>("""{"Workspace":{"Access":"write"}}""")!.ReviewMode == "caller_subagent" &&
+            JsonSerializer.Deserialize<RelayTask>("""{"Workspace":{"Access":"read_only"}}""")!.ReviewMode == "caller_direct" &&
+            JsonSerializer.Deserialize<RelayTask>("""{"Workspace":{"Access":"unspecified"}}""")!.ReviewMode == "caller_direct",
+            "existing ledger entries without review_mode preserve workspace-based review defaults");
+    }
+
+    internal static async Task<JsonElement> CallMcpAsync(string InstanceId, string ThreadId, string Tool, object Arguments, string PipeName)
     {
         string Request = JsonSerializer.Serialize(new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = Tool, arguments = Arguments, _meta = new Dictionary<string, string> { ["openai/threadId"] = ThreadId } } }) + "\n";
         using var Input = new MemoryStream(Encoding.UTF8.GetBytes(Request));
@@ -330,7 +452,8 @@ internal static class RelayTests
         await RelayMcp.RunAsync(InstanceId, Input, Output, CancellationToken.None, PipeName, Path.Combine(Path.GetTempPath(), "CodexRelayTestOutbox", PipeName));
         using var Response = JsonDocument.Parse(Output.ToArray());
         var Result = Response.RootElement.GetProperty("result");
-        if (Result.GetProperty("isError").GetBoolean()) throw new Exception("MCP fixture failed " + Result.GetRawText());
+        if (Result.GetProperty("isError").GetBoolean())
+            throw new InvalidOperationException("MCP fixture failed " + Result.GetProperty("content")[0].GetProperty("text").GetString());
         using var Payload = JsonDocument.Parse(Result.GetProperty("content")[0].GetProperty("text").GetString()!);
         return Payload.RootElement.Clone();
     }
@@ -376,10 +499,11 @@ internal static class RelayTests
         Count++;
     }
 
-    private static async Task RejectAsync(Func<Task> Action, string Message)
+    private static async Task RejectAsync(Func<Task> Action, string Message, string? ErrorText = null)
     {
         try { await Action(); }
-        catch (Exception Error) when (Error is InvalidOperationException or IOException) { Count++; return; }
+        catch (Exception Error) when ((Error is InvalidOperationException or IOException) &&
+            (ErrorText is null || Error.Message.Contains(ErrorText, StringComparison.Ordinal))) { Count++; return; }
         throw new Exception("FAILED relay: " + Message);
     }
 

@@ -1,8 +1,10 @@
+using CodexInstanceManager.Workbench;
+
 namespace CodexInstanceManager;
 
 public sealed class MainForm : Form
 {
-    public const string AppTitle = "AIMoreMoreWork";
+    public const string AppTitle = "MieDeck";
     private readonly ManagerSettings Settings;
     private readonly bool PreviewOnly;
     private readonly AppTheme Theme;
@@ -17,7 +19,9 @@ public sealed class MainForm : Form
     /// <summary> 编队首页 </summary>
     private readonly FormationPage Formations;
     /// <summary> 应用与托盘共用图标 由窗体释放 </summary>
-    private readonly Icon AppIcon;
+    private Icon AppIcon;
+    private eAppIconPeriod eIconPeriod;
+    private readonly Func<DateTime> LocalNow;
     private readonly NotifyIcon TrayIcon = new();
     private readonly BrandingService Branding = new();
     private readonly object BrandingGate = new();
@@ -31,13 +35,17 @@ public sealed class MainForm : Form
     private bool RefreshAgain;
     private bool AllowExit;
     private AgentIconSettings AgentIcons;
+    private readonly WorkbenchRuntime? Workbench;
+    private WorkbenchForm? WorkbenchWindow;
 
     #region Layout
-    public MainForm(ManagerSettings Settings, bool PreviewOnly = false, RelayStore? TaskStore = null, RelayCoordinator? TaskCoordinator = null, FormationService? Formation = null, FormationStore? FormationData = null)
+    public MainForm(ManagerSettings Settings, bool PreviewOnly = false, RelayStore? TaskStore = null, RelayCoordinator? TaskCoordinator = null, FormationService? Formation = null, FormationStore? FormationData = null, WorkbenchRuntime? Workbench = null, Func<DateTime>? LocalNow = null)
     {
         SuspendLayout();
         this.Settings = Settings;
         this.PreviewOnly = PreviewOnly;
+        this.Workbench = Workbench;
+        this.LocalNow = LocalNow ?? (() => DateTime.Now);
         AgentIcons = PreviewOnly ? new() : AgentIconSettings.Load();
         Theme = new AppTheme(Settings.DarkMode);
         MainTabs.Theme = Theme;
@@ -48,8 +56,10 @@ public sealed class MainForm : Form
         ClientSize = new Size(1240, 860);
         MinimumSize = new Size(980, 700);
         StartPosition = FormStartPosition.CenterScreen;
-        AppIcon = AppArtwork.CreateIcon();
+        eIconPeriod = AppArtwork.GetIconPeriod(this.LocalNow());
+        AppIcon = AppArtwork.CreateIcon(eIconPeriod);
         Icon = AppIcon;
+        MainTabs.SetBrandIcon(AppIcon);
 
         MainTabs.TabPages.Add(FormationTab);
         MainTabs.TabPages.Add(AgentTab);
@@ -66,18 +76,19 @@ public sealed class MainForm : Form
             else if (MainTabs.SelectedTab == SettingsTab) BuildSettingsPage();
         });
         MainTabs.ThemeToggleRequested += (_, _) => SafeAction(ToggleTheme);
+        MainTabs.WorkbenchRequested += (_, _) => SafeAction(ShowWorkbench);
         Controls.Add(MainTabs);
         HandleCreated += (_, _) => Theme.ApplyTitleBar(this);
 
         var TrayMenu = new ContextMenuStrip();
-        TrayMenu.Items.Add("显示 " + AppTitle, null, (_, _) => ShowManager());
+        TrayMenu.Items.Add("打开工作台", null, (_, _) => SafeAction(ShowWorkbench));
         TrayMenu.Items.Add("刷新实例状态", null, async (_, _) => await RefreshRunningAsync());
         TrayMenu.Items.Add("退出", null, (_, _) => { AllowExit = true; Close(); });
         TrayIcon.Icon = AppIcon;
         TrayIcon.Text = AppTitle;
         TrayIcon.ContextMenuStrip = TrayMenu;
         TrayIcon.Visible = !PreviewOnly;
-        TrayIcon.DoubleClick += (_, _) => ShowManager();
+        TrayIcon.DoubleClick += (_, _) => SafeAction(ShowWorkbench);
         RefreshDelay.Tick += async (_, _) => { RefreshDelay.Stop(); await RefreshRunningAsync(); };
         ActivityMonitor.Changed += QueueInstanceRefresh;
         Activated += (_, _) => { if (!PreviewOnly) QueueInstanceRefresh(); };
@@ -185,7 +196,8 @@ public sealed class MainForm : Form
             await ApplyAgentIconsAsync(Configuration);
             return;
         }
-        if (Command == "show") { ShowManager(); return; }
+        if (Command is "show" or "workbench") { ShowWorkbench(); return; }
+        if (Command == "legacy-manager") { ShowManager(); return; }
         if (Command == "relay") { ShowFormationPage(); ShowManager(); return; }
         if (Command == "harness") { ShowHarnessPage(); ShowManager(); return; }
         if (Command == "collaboration") { ShowAgentPage(); ShowManager(); return; }
@@ -208,16 +220,41 @@ public sealed class MainForm : Form
         QueueInstanceRefresh();
     }
 
+    public void ShowWorkbench()
+    {
+        if (PreviewOnly) return;
+        if (Workbench is null) throw new InvalidOperationException("当前进程未初始化工作台服务");
+        if (WorkbenchWindow is null || WorkbenchWindow.IsDisposed)
+            WorkbenchWindow = new WorkbenchForm(Workbench, Settings.DarkMode, LocalNow);
+        if (!WorkbenchWindow.Visible && !Visible) RefreshOpeningIcon();
+        WorkbenchWindow.ShowAndFocus();
+    }
+
     private void ShowManager()
     {
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         if (!Visible)
         {
+            RefreshOpeningIcon();
             Show();
             MainTabs.PerformLayout();
             MainTabs.Invalidate(true);
         }
         Activate();
+    }
+
+    private void RefreshOpeningIcon()
+    {
+        var ePeriod = AppArtwork.GetIconPeriod(LocalNow());
+        if (ePeriod == eIconPeriod) return;
+        var NextIcon = AppArtwork.CreateIcon(ePeriod);
+        var PreviousIcon = AppIcon;
+        Icon = NextIcon;
+        TrayIcon.Icon = NextIcon;
+        MainTabs.SetBrandIcon(NextIcon);
+        eIconPeriod = ePeriod;
+        AppIcon = NextIcon;
+        PreviousIcon.Dispose();
     }
 
     private async Task RefreshRunningAsync(AgentIconSettings? Configuration = null)
@@ -337,6 +374,12 @@ public sealed class MainForm : Form
             {
                 BrandingDisposed = true;
                 Branding.Dispose();
+            }
+            if (WorkbenchWindow is not null && !WorkbenchWindow.IsDisposed)
+            {
+                WorkbenchWindow.ForceClose();
+                WorkbenchWindow.Dispose();
+                WorkbenchWindow = null;
             }
             TrayIcon.Dispose();
         }

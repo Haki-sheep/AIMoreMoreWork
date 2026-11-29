@@ -19,7 +19,8 @@ public static class LibrarySyncAll
     /// <summary>
     /// 先检查整批计划 再逐目标写入并保留每项结果及备份
     /// </summary>
-    public static LibrarySyncResult Sync(ManagerSettings Settings, string Source = "primary", string Scope = "all", string? UserRoot = null, string? BackupRoot = null, Func<List<RunningInstance>>? ListRunning = null)
+    public static LibrarySyncResult Sync(ManagerSettings Settings, string Source = "primary", string Scope = "all", string? UserRoot = null,
+        string? BackupRoot = null, Func<List<RunningInstance>>? ListRunning = null, bool IncludeRules = true, string? DshHome = null)
     {
         if (Scope is not ("codex" or "all")) throw new InvalidOperationException("--scope 必须为 codex 或 all");
         foreach (var Instance in Settings.InstanceList)
@@ -31,14 +32,18 @@ public static class LibrarySyncAll
             "library" => Settings.Library.SkillSource,
             _ => throw new InvalidOperationException("--source 必须为 primary 或 library")
         });
-        string RuleSource = ManagerPaths.Normalize(Settings.Library.RuleSource);
+        string RuleSource = IncludeRules ? ManagerPaths.Normalize(Settings.Library.RuleSource) : Settings.Library.RuleSource;
         string Backup = ManagerPaths.Normalize(BackupRoot ?? ManagerPaths.BackupRoot);
         GlobalRules.EnsureWritablePath(SkillSource);
-        GlobalRules.EnsureWritablePath(RuleSource);
         GlobalRules.EnsureWritablePath(Backup);
         if (File.Exists(Backup)) throw new IOException("备份目录被文件占用 " + Backup);
         SkillMirror.Scan(SkillSource, Settings.Library.ExcludedNameList);
-        var RuleSourcePlan = GlobalRules.Preview(RuleSource, Array.Empty<RuleTarget>());
+        RuleSyncPlan? RuleSourcePlan = null;
+        if (IncludeRules)
+        {
+            GlobalRules.EnsureWritablePath(RuleSource);
+            RuleSourcePlan = GlobalRules.Preview(RuleSource, Array.Empty<RuleTarget>());
+        }
 
         var ResultList = new List<LibrarySyncTargetResult>();
         var PendingList = new List<Pending>();
@@ -46,7 +51,7 @@ public static class LibrarySyncAll
         ListRunning ??= InstanceService.ListRunning;
         var PreviewRunning = new Lazy<List<RunningInstance>>(ListRunning);
         string BatchBackup = Path.Combine(Backup, "library-sync-" + Guid.NewGuid().ToString("N"));
-        foreach (var Target in Discover(Settings, Scope, UserRoot))
+        foreach (var Target in Discover(Settings, Scope, UserRoot, IncludeRules, DshHome ?? Settings.Dsh.HomePath))
         {
             string PathValue = ManagerPaths.Normalize(Target.PathValue);
             var Result = new LibrarySyncTargetResult(Target.Name, Target.Kind, PathValue, "pending");
@@ -100,37 +105,41 @@ public static class LibrarySyncAll
         return new(SkillSource, RuleSource, Scope, ResultList);
     }
 
-    private static IEnumerable<Target> Discover(ManagerSettings Settings, string Scope, string? UserRoot)
+    private static IEnumerable<Target> Discover(ManagerSettings Settings, string Scope, string? UserRoot, bool IncludeRules, string DshHome)
     {
-        var RuleList = GlobalRules.Scan(Settings, UserRoot);
         foreach (var Instance in Settings.InstanceList)
         {
             string Home = ManagerPaths.Normalize(Instance.HomePath);
             string Name = "Codex · " + Instance.Name;
-            var Rule = RuleList.First(Item => Item.Agent.StartsWith("Codex · ", StringComparison.Ordinal) && ManagerPaths.Same(Path.GetDirectoryName(Item.PathValue)!, Home));
-            yield return new(Name, Rule.PathValue, Rule.Available, Rule, Instance);
-            yield return new(Name, Path.Combine(Home, "skills"), Rule.Available, Instance: Instance);
+            if (IncludeRules)
+            {
+                var Rule = GlobalRules.CodexTarget(Instance);
+                yield return new(Name, Rule.PathValue, Rule.Available, Rule, Instance);
+            }
+            yield return new(Name, Path.Combine(Home, "skills"), Directory.Exists(Home), Instance: Instance);
         }
         if (Scope == "codex") yield break;
 
-        var SkillList = SkillDistribution.Scan(UserRoot);
+        var SkillList = SkillDistribution.Scan(UserRoot, DshHome);
         bool UsesShared = SkillList.Any(Item => Item.Available && Item.Agent is "cursor" or "dsh");
         foreach (var Skill in SkillList)
         {
             bool Available = Skill.Agent == "shared" ? UsesShared && Directory.Exists(Path.GetDirectoryName(Skill.PathValue)) : Skill.Available;
             yield return new(Skill.Agent, Skill.PathValue, Available);
         }
-        foreach (var Rule in RuleList.Where(Item => Item.Agent is "Cursor" or "DeepSeek Harness" or "Claude Code" or "Antigravity / Gemini" or "Antigravity · 附加全局" || UsesShared && Item.Agent == "共享 Agents"))
+        if (!IncludeRules) yield break;
+        foreach (var Rule in GlobalRules.Scan(Settings, UserRoot, DshHome).Where(Item => Item.Agent is "Cursor" or "DeepSeek Harness" or "Claude Code" or "Antigravity / Gemini" or "Antigravity · 附加全局" || UsesShared && Item.Agent == "共享 Agents"))
             yield return new(Rule.Agent, Rule.PathValue, Rule.Available, Rule);
     }
 
-    private static Pending Preview(ManagerSettings Settings, Target Target, int ResultIndex, string BackupPath, string SkillSource, RuleSyncPlan RuleSourcePlan)
+    private static Pending Preview(ManagerSettings Settings, Target Target, int ResultIndex, string BackupPath, string SkillSource, RuleSyncPlan? RuleSourcePlan)
     {
         if (Target.Rule is { } Rule)
         {
             if (Directory.Exists(Rule.PathValue)) throw new IOException("规则文件路径被目录占用 " + Rule.PathValue);
-            var Plan = GlobalRules.Preview(RuleSourcePlan.SourcePath, new[] { Rule });
-            if (Plan.SourceHash != RuleSourcePlan.SourceHash) throw new IOException("预检期间源规则已变化 " + RuleSourcePlan.SourcePath);
+            var SourcePlan = RuleSourcePlan!;
+            var Plan = GlobalRules.Preview(SourcePlan.SourcePath, new[] { Rule });
+            if (Plan.SourceHash != SourcePlan.SourceHash) throw new IOException("预检期间源规则已变化 " + SourcePlan.SourcePath);
             return new(ResultIndex, Target, BackupPath, Plan, null);
         }
         if (File.Exists(Target.PathValue)) throw new IOException("Skill 目录被文件占用 " + Target.PathValue);

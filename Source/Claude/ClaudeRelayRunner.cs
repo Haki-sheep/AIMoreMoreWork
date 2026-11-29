@@ -53,7 +53,7 @@ public sealed class ClaudeRelayRunner : IDisposable
         return new(InstanceId, CheckList);
     }
 
-    public void Prepare(RelayTask Item)
+    public void Prepare(RelayTask Item, Action? PersistSession = null)
     {
         var Route = Item.Channel;
         if (Item.WorkerLimits.SubagentMax != 0 || Item.WorkerLimits.SessionMax != 0 || Item.WorkerLimits.CrossAgentMax != 0)
@@ -63,6 +63,8 @@ public sealed class ClaudeRelayRunner : IDisposable
             Route.WorkerThreadId = Guid.NewGuid().ToString("D");
             string CliPath = ClaudeCodeCli.ResolvePath();
             ClaudeCodeCli.TaskInfo(Item, CliPath, false, CodeHome);
+            // 对外登记新会话前先完成租约仲裁与持久化交接
+            PersistSession?.Invoke();
             Sessions.Save(new(Route.WorkerThreadId, Route.WorkerTitle, Route.WorkingDirectory, Route.WorkerModel, CliPath));
             return;
         }
@@ -168,10 +170,10 @@ public sealed class ClaudeRelayRunner : IDisposable
         try
         {
             Cancellation.ThrowIfCancellationRequested();
-            var Request = new RelayRequest(InstanceId, Current.Id, "relay_report", JsonSerializer.SerializeToElement(new { task_id = Item.Id, outcome = Result.Outcome, summary = Result.Summary, artifacts = Result.Artifacts }));
-            string Saved = RelayOutbox.Save(Request, OutboxRoot);
+            var Request = new RelayRequest(InstanceId, Current.Id, "relay_report", Result.ToArguments(Item.Id));
+            var Pending = RelayOutbox.SavePending(Request, OutboxRoot);
             await Report(Result);
-            File.Delete(Saved);
+            Pending.Acknowledge();
         }
         catch (OperationCanceledException) when (Cancellation.IsCancellationRequested) { }
         catch (Exception Error) { Program.LogError(Error); }

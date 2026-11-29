@@ -29,12 +29,17 @@ public sealed class RelayChannel
     public string DshServerUrl { get; set; } = "";
     public string MainDshServerUrl { get; set; } = "";
     public int AntigravityStepOffset { get; set; }
+    public bool AntigravityUsesCli { get; set; }
     public string CreateTitle { get; set; } = "";
+    public bool WorkerSessionCreated { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? PreExistingWorkerThreadIdList { get; set; }
     public RelayTreeBudget TreeBudget { get; set; } = new();
 }
 
 public sealed class RelayTask
 {
+    private string? reviewMode;
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string RequestKey { get; set; } = "";
     public string ParentTaskId { get; set; } = "";
@@ -45,6 +50,12 @@ public sealed class RelayTask
     public eRelayState State { get; set; }
     public string Outcome { get; set; } = "";
     public string Result { get; set; } = "";
+    public string ReviewMode
+    {
+        get => RelayReviewPolicy.Resolve(reviewMode, Workspace.Access);
+        init => reviewMode = value;
+    }
+    public RelayReviewReport? Review { get; set; }
     public bool ReturnNotificationQueued { get; set; }
     public bool WorkerOffline { get; set; }
     public List<string> ArtifactList { get; set; } = new();
@@ -61,6 +72,10 @@ public sealed class RelayTask
     public RelayWorkspace Workspace { get; set; } = new();
     public string ProgressStage { get; set; } = "";
     public string ProgressMessage { get; set; } = "";
+    public string ProgressNow { get; set; } = "";
+    public List<string> ProgressDoneList { get; set; } = new();
+    public List<string> ProgressLeftList { get; set; } = new();
+    public List<string> ProgressFileList { get; set; } = new();
     public DateTimeOffset? ProgressAt { get; set; }
     public DateTimeOffset? DeadlineAt { get; set; }
     public int RecoveryCount { get; set; }
@@ -112,7 +127,7 @@ public static class RelayLimits
     /// <summary>原生子代理的默认并发上限</summary>
     public const int DefaultSubagentMax = 3;
     /// <summary> 原生子代理的按需执行与叶子约束 </summary>
-    public const string SubagentPolicy = "原生 Subagent 额度是并发上限 可以不开 不要求凑满 每个 Subagent 必须有立即可执行的具体任务 明确输入 可写范围 产物与验收 不得仅为占位开启或让其空等\n原生 Subagent 只能作为叶子直接干活 禁止递归创建 Subagent 或通过 Session 与跨实例转派绕过 创建时须在其任务提示中明确 subagent_max=0 session_max=0 cross_agent_max=0 并禁止继续委派\n主会话 独立子执行者和联调会话未指定时各默认可用 3 个 Subagent 实际上限以本次预算和宿主工具为准 Session 与联调树额度不占用原生 Subagent 额度";
+    public const string SubagentPolicy = "原生并发受预算与宿主限制 可以不开 不要求凑满 每个 Subagent 必须有立即可执行的具体任务 明确输入 写入范围 产物和验收\n原生 Subagent 为叶子 提示词明确 subagent_max=0 session_max=0 cross_agent_max=0 禁止递归创建 Subagent 或继续委派";
     public const int DefaultTreeSessionMax = 8;
     public const int DefaultTreeMaxDepth = 3;
     public const int MaxTreeDepth = 32;
@@ -129,15 +144,17 @@ public static class RelayLimits
     internal static IReadOnlyList<string> CodexThinkingList { get; } = new[] { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" };
     public const string DispatchWaitInstruction = "优先处理已到达且当前可核对的回传 继续推进其他已授权且依赖已满足的工作 准备等待前用 agent_inbox 或 CLI inbox 核对一次 当前无可推进事项且仍在等回传时才结束本轮等待事件 不轮询";
 
+    #region 派发与验收
     internal static string WaitInstruction(RelayTask Item)
     {
         var Channel = Item.Channel;
-        if (!RelaySessionIdentity.PullsResults(Channel.MainInstance.Id)) return DispatchWaitInstruction;
+        string instruction = RelayReviewPolicy.Instruction(Item.ReviewMode, Item.Outcome == "completed" && Item.Review?.Passed == true);
+        if (!RelaySessionIdentity.PullsResults(Channel.MainInstance.Id)) return DispatchWaitInstruction + "。收到完成回报后 " + instruction;
         string Cli = Channel.CallbackCliPath.Length == 0 ? AgentCliDeployment.LoadPath() : Channel.CallbackCliPath;
         return $"管理器无法主动唤醒本会话 派发后立即在后台运行 CLI {Cli} 参数 wait --task-ids {Item.Id}{RelayCoordinator.RelayCallerFlags(Channel.MainInstance.Id, Channel.MainThreadId)} "
-            + "Claude Code 用 Bash 的 run_in_background 运行 命令在任务回报 阻塞或结束时退出并输出结果 退出即唤醒本会话 再用 status 核对并 accept "
-            + "多个任务在一次 wait 中用逗号列出 返回后对仍在执行的任务重新运行 wait 不循环调用 inbox status 或 sleep";
+            + "Claude Code 用 Bash 的 run_in_background 运行 多任务用逗号分隔。就绪后读 status，对 waiting 继续 wait。收到完成回报后 " + instruction;
     }
+    #endregion
 
     public static string Excerpt(string Value, int Length)
     {

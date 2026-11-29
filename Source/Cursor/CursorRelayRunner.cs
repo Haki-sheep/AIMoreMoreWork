@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using CodexInstanceManager.Workbench;
 
 namespace CodexInstanceManager;
 
@@ -8,6 +9,8 @@ public sealed class CursorRelayRunner : IDisposable
 {
     public const string InstanceId = "cursor";
     private readonly RelayCliSessionStore Sessions;
+    private readonly string WorkbenchOriginRoot;
+    private readonly Func<string, string, CancellationToken, Task> VerifyWorkbenchPermission;
     private readonly ICursorCli Cli;
     private readonly string OutboxRoot;
     private readonly Action<Exception> LogError;
@@ -17,13 +20,18 @@ public sealed class CursorRelayRunner : IDisposable
     private readonly ConcurrentDictionary<string, (string Session, CancellationTokenSource Cancellation)> RunningDict = new();
 
     #region Lifecycle
-    public CursorRelayRunner(string? Root = null, ICursorCli? Cli = null, string? OutboxRoot = null, Action<Exception>? LogError = null, Func<bool>? AutoOpenLog = null, Action<string, string>? OpenLogWindow = null)
+    public CursorRelayRunner(string? Root = null, ICursorCli? Cli = null, string? OutboxRoot = null, Action<Exception>? LogError = null,
+        Func<bool>? AutoOpenLog = null, Action<string, string>? OpenLogWindow = null,
+        Func<string, string, CancellationToken, Task>? VerifyWorkbenchPermission = null)
     {
-        Sessions = new(Path.Combine(Root ?? Path.Combine(RelayLimits.Root, "cursor"), "sessions"));
+        string root = Root ?? Path.Combine(RelayLimits.Root, "cursor");
+        Sessions = new(Path.Combine(root, "sessions"));
+        WorkbenchOriginRoot = Path.Combine(root, "workbench-origin");
+        this.VerifyWorkbenchPermission = VerifyWorkbenchPermission ?? VerifyNativeWorkbenchPermissionAsync;
         this.Cli = Cli ?? new CursorCli();
         this.OutboxRoot = OutboxRoot ?? RelayOutbox.Root;
         this.LogError = LogError ?? Program.LogError;
-        Logs = new(Path.Combine(Root ?? Path.Combine(RelayLimits.Root, "cursor"), "logs"));
+        Logs = new(Path.Combine(root, "logs"));
         this.AutoOpenLog = AutoOpenLog ?? (() => SettingsStore.Load().Cursor.ShowExecutionWindow);
         this.OpenLogWindow = OpenLogWindow ?? CursorExecutionLogs.OpenTerminal;
     }
@@ -36,6 +44,42 @@ public sealed class CursorRelayRunner : IDisposable
     public static InstanceProfile Profile => new() { Id = InstanceId, Name = "Cursor CLI", HomePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cursor") };
     public List<RelayCliSession> List(string? Selector, int Offset) => Sessions.List(Selector, Offset);
     public RelayCliSession Session(string Id) => Sessions.Get(Id);
+
+    internal void RememberWorkbenchOrigin(string SessionId)
+    {
+        string path = WorkbenchOriginPath(SessionId);
+        if (IsWorkbenchOrigin(path)) return;
+        SettingsStore.AtomicWrite(path, JsonSerializer.SerializeToUtf8Bytes(new { source = "workbench", sessionId = SessionId }));
+    }
+
+    internal async Task RequireRestrictedWorkbenchSessionAsync(RelayCliSession Session, CancellationToken Cancellation)
+    {
+        Cancellation.ThrowIfCancellationRequested();
+        string path = WorkbenchOriginPath(Session.Id);
+        if (!IsWorkbenchOrigin(path) && !WorkbenchLeaseRegistry.HasWorkbenchOwnedCursorSession(Session.Id, Session.Cwd)) return;
+        await VerifyWorkbenchPermission(Session.Id, Session.Cwd, Cancellation).ConfigureAwait(false);
+    }
+
+    private string WorkbenchOriginPath(string SessionId) =>
+        Path.Combine(WorkbenchOriginRoot, Guid.ParseExact(SessionId, "D").ToString("D") + ".json");
+
+    private static bool IsWorkbenchOrigin(string PathValue)
+    {
+        try
+        {
+            if ((File.GetAttributes(PathValue) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                throw new IOException("Cursor 工作台来源标记路径无效");
+            return true;
+        }
+        catch (Exception Error) when (Error is FileNotFoundException or DirectoryNotFoundException) { return false; }
+    }
+
+    private static async Task VerifyNativeWorkbenchPermissionAsync(string SessionId, string Cwd, CancellationToken Cancellation)
+    {
+        if (!await CursorWorkbenchNativePermissions.VerifyRelaySessionPermissionAsync(SessionId, Cwd,
+            CursorWorkbenchNativePermissions.ConfigRoot(), RequirePrintIdentity: false, Cancellation).ConfigureAwait(false))
+            throw new InvalidOperationException("无法核验该 Cursor 工作台会话的原生持久访问权限，请先在 Cursor 中确认会话状态");
+    }
     internal string RequireCallerSession(string Id)
     {
         var Registered = Sessions.Find(Id);
@@ -97,11 +141,13 @@ public sealed class CursorRelayRunner : IDisposable
         return new(InstanceId, CheckList);
     }
 
-    public async Task PrepareAsync(RelayTask Item, CancellationToken Cancellation)
+    public async Task PrepareAsync(RelayTask Item, CancellationToken Cancellation, Action? PersistSession = null)
     {
         using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
         Timeout.CancelAfter(TimeSpan.FromSeconds(RelayLimits.RequestTimeoutSeconds));
         var Route = Item.Channel;
+        if (Route.WorkerThreadId.Length != 0)
+            await RequireRestrictedWorkbenchSessionAsync(Sessions.Get(Route.WorkerThreadId), Timeout.Token).ConfigureAwait(false);
         await ProbeAsync(Route.CursorCliPath, Route.WorkingDirectory, Timeout.Token);
         if (Route.WorkerThreadId.Length == 0)
         {
@@ -109,6 +155,8 @@ public sealed class CursorRelayRunner : IDisposable
             if (Created.ExitCode != 0) throw new IOException("Cursor 创建会话失败 " + Created.Error);
             if (!Guid.TryParseExact(Created.Output, "D", out _)) throw new InvalidDataException("Cursor create-chat 未返回标准会话 ID " + Created.Output);
             Route.WorkerThreadId = Created.Output;
+            // 对外公开新会话前先完成租约仲裁与持久化交接
+            PersistSession?.Invoke();
             Sessions.Save(new(Route.WorkerThreadId, Route.WorkerTitle, Route.WorkingDirectory, Route.WorkerModel, Route.CursorCliPath));
         }
         else
@@ -127,13 +175,13 @@ public sealed class CursorRelayRunner : IDisposable
         if (Auth.ExitCode != 0 || !Auth.Output.Contains("Logged in", StringComparison.OrdinalIgnoreCase) || Auth.Output.Contains("Not logged in", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Cursor CLI 未登录 请先执行 cursor-agent login " + Auth.Error);
     }
 
-    public Task OpenAsync(string SessionId, CancellationToken Cancellation)
+    public async Task OpenAsync(string SessionId, CancellationToken Cancellation)
     {
         Cancellation.ThrowIfCancellationRequested();
         var Session = Sessions.Get(SessionId);
+        await RequireRestrictedWorkbenchSessionAsync(Session, Cancellation).ConfigureAwait(false);
         if (IsRunning(SessionId)) throw new InvalidOperationException("Cursor 会话正在执行 暂不打开第二个交互进程");
         CursorCli.OpenTerminal(Session.CliPath, Session.Cwd, new[] { "--resume", Session.Id });
-        return Task.CompletedTask;
     }
     #endregion
 
@@ -171,6 +219,7 @@ public sealed class CursorRelayRunner : IDisposable
         try
         {
             Lifetime.Token.ThrowIfCancellationRequested();
+            await RequireRestrictedWorkbenchSessionAsync(Sessions.Get(Item.Channel.WorkerThreadId), Lifetime.Token).ConfigureAwait(false);
             string? Final = null;
             string? FinalAssistant = null;
             bool Started = false;
@@ -218,11 +267,11 @@ public sealed class CursorRelayRunner : IDisposable
         try
         {
             Lifetime.Token.ThrowIfCancellationRequested();
-            var Request = new RelayRequest(InstanceId, Item.Channel.WorkerThreadId, "relay_report", JsonSerializer.SerializeToElement(new { task_id = Item.Id, outcome = Result.Outcome, summary = Result.Summary, artifacts = Result.Artifacts }));
-            string Saved = RelayOutbox.Save(Request, OutboxRoot);
+            var Request = new RelayRequest(InstanceId, Item.Channel.WorkerThreadId, "relay_report", Result.ToArguments(Item.Id));
+            var Pending = RelayOutbox.SavePending(Request, OutboxRoot);
             Trace.Note("回传", "结果已保存 正在回传原主会话");
             await Report(Result);
-            File.Delete(Saved);
+            Pending.Acknowledge();
             Trace.Note("回传完成", "结果已送达原主会话 等待验收 outcome=" + Result.Outcome);
         }
         catch (OperationCanceledException) when (Lifetime.IsCancellationRequested) { Trace.Note("停止", "任务执行已停止 日志保留"); }

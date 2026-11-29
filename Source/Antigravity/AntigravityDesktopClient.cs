@@ -9,6 +9,8 @@ using Microsoft.Win32.SafeHandles;
 
 namespace CodexInstanceManager;
 
+internal sealed record AntigravityPromptMedia(string MimeType, string InlineData, string DisplayName);
+
 public sealed record AntigravitySession(string Id, string Title, string Cwd, bool Running, int LastInput, DateTimeOffset UpdatedAt);
 
 public sealed class AntigravityDesktopClient : IDisposable
@@ -35,10 +37,12 @@ public sealed class AntigravityDesktopClient : IDisposable
         Http.DefaultRequestHeaders.Add("x-codeium-csrf-token", Token);
     }
 
-    public static AntigravityDesktopClient Connect()
+    public static AntigravityDesktopClient Connect() => TryConnect() ?? throw new IOException("未发现正在运行的 Antigravity App 桌面服务");
+
+    internal static AntigravityDesktopClient? TryConnect()
     {
         string DirectoryPath = Path.Combine(HomePath, "daemon");
-        if (!Directory.Exists(DirectoryPath)) throw new IOException("未找到 Antigravity App 服务登记 请先启动本机桌面 App");
+        if (!Directory.Exists(DirectoryPath)) return null;
         var CandidateList = new List<(int Port, string Token, string Version)>();
         foreach (string PathValue in Directory.EnumerateFiles(DirectoryPath, "hub_*.json"))
         {
@@ -52,9 +56,8 @@ public sealed class AntigravityDesktopClient : IDisposable
                 throw new InvalidDataException("Antigravity App 的桌面服务登记格式不符");
             CandidateList.Add((Port, Token, Text(Entry, "lsVersion")));
         }
-        if (CandidateList.Count != 1) throw new IOException(CandidateList.Count == 0
-            ? "未发现正在运行的 Antigravity App 桌面服务 请打开 App 后重试"
-            : "发现多个 Antigravity App 桌面服务 请保留一个本地 App 后重试");
+        if (CandidateList.Count == 0) return null;
+        if (CandidateList.Count != 1) throw new IOException("发现多个 Antigravity App 桌面服务 请保留一个本地 App 后重试");
         var Candidate = CandidateList[0];
         return new(Candidate.Port, Candidate.Token, Candidate.Version);
     }
@@ -135,10 +138,13 @@ public sealed class AntigravityDesktopClient : IDisposable
 
     #region Conversations
     public async Task<bool> SignedInAsync(CancellationToken Cancellation)
-    {
-        var Result = await CallAsync("GetUserStatus", new { }, Cancellation);
-        return Child(Result, "userStatus").ValueKind == JsonValueKind.Object;
-    }
+        => (await UserStatusAsync(Cancellation)).ValueKind == JsonValueKind.Object;
+
+    internal async Task<JsonElement> UserStatusAsync(CancellationToken Cancellation) =>
+        Child(await CallAsync("GetUserStatus", new { }, Cancellation), "userStatus");
+
+    internal Task<JsonElement> QuotaSummaryAsync(CancellationToken Cancellation) =>
+        CallAsync("RetrieveUserQuotaSummary", new { }, Cancellation);
 
     public async Task<List<AntigravitySession>> SessionsAsync(CancellationToken Cancellation)
     {
@@ -158,7 +164,7 @@ public sealed class AntigravityDesktopClient : IDisposable
             if (Title.Length == 0) Title = Text(Value, "summary");
             string Cwd = ReadCwd(Child(Value, "trajectoryMetadata"));
             return new AntigravitySession(Row.Name, Title.Length == 0 ? Row.Name : Title, Cwd,
-                Text(Value, "status") != IdleStatus || Flag(Value, "notFullyIdle"),
+                !IsIdle(Value),
                 Integer(Value, "lastUserInputStepIndex"),
                 DateTimeOffset.TryParse(Text(Value, "lastModifiedTime"), out var Updated) ? Updated : DateTimeOffset.MinValue);
         }).OrderByDescending(Session => Session.UpdatedAt).ToList();
@@ -182,7 +188,9 @@ public sealed class AntigravityDesktopClient : IDisposable
     public Task<JsonElement> TrajectoryAsync(string Id, CancellationToken Cancellation) =>
         CallAsync("GetCascadeTrajectory", new { cascadeId = Id, trajectoryVerbosity = "CLIENT_TRAJECTORY_VERBOSITY_PROD_UI" }, Cancellation);
 
-    public static bool IsIdle(JsonElement Snapshot) => Text(Snapshot, "status") == IdleStatus;
+    public static bool IsIdle(JsonElement Snapshot) => Text(Snapshot, "status") == IdleStatus &&
+        !Flag(Snapshot, "notFullyIdle") && !Flag(Snapshot, "hasRunningSubagents") &&
+        (!Snapshot.TryGetProperty("backgroundTaskCount", out var Count) || Count.GetInt32() == 0);
     public static int StepCount(JsonElement Snapshot) => Integer(Snapshot, "numTotalSteps");
     public static string Workspace(JsonElement Snapshot) => ReadCwd(Child(Child(Snapshot, "trajectory"), "metadata"));
 
@@ -218,18 +226,25 @@ public sealed class AntigravityDesktopClient : IDisposable
             string Model = Text(Planner, "planModel");
             if (Model.Length != 0 && Model != "MODEL_UNSPECIFIED") return JsonSerializer.SerializeToElement(new { model = Model });
         }
-        var Config = await CallAsync("GetCascadeModelConfigData", new { }, Cancellation);
+        var Config = await ModelConfigAsync(Cancellation);
         var Default = Child(Child(Config, "defaultOverrideModelConfig"), "modelOrAlias");
         if (Default.ValueKind != JsonValueKind.Object) throw new IOException("Antigravity 未提供可用的默认模型 请在桌面 App 核对账号和模型");
         return Default;
     }
 
+    internal Task<JsonElement> ModelConfigAsync(CancellationToken Cancellation) => CallAsync("GetCascadeModelConfigData", new { }, Cancellation);
+
     public Task<JsonElement> PromptAsync(string Id, string RequestId, string Prompt, JsonElement Model, CancellationToken Cancellation) =>
+        PromptAsync(Id, RequestId, Prompt, Model, [], Cancellation);
+
+    internal Task<JsonElement> PromptAsync(string Id, string RequestId, string Prompt, JsonElement Model,
+        IReadOnlyList<AntigravityPromptMedia> MediaList, CancellationToken Cancellation) =>
         CallAsync("SendUserCascadeMessage", new
         {
             cascadeId = Id,
             clientMessageId = RequestId,
-            items = new[] { new { text = Prompt } },
+            items = Prompt.Length == 0 ? [] : new[] { new { text = Prompt } },
+            media = MediaList.Select(Item => new { mimeType = Item.MimeType, inlineData = Item.InlineData, displayName = Item.DisplayName }),
             cascadeConfig = new { plannerConfig = new { requestedModel = Model }, executorConfig = new { useCoreDirect = true } },
             customAgentSpec = new { builtinAgent = new { defaultAgent = new { isInteractive = true, surface = "AGENT_SURFACE_HUB" } } },
             propagateError = true
@@ -243,7 +258,14 @@ public sealed class AntigravityDesktopClient : IDisposable
         var UriList = Child(Metadata, "workspaceUris");
         if (UriList.ValueKind != JsonValueKind.Array) return "";
         foreach (var Value in UriList.EnumerateArray())
-            if (Uri.TryCreate(Value.GetString(), UriKind.Absolute, out var Workspace) && Workspace.IsFile) return ManagerPaths.Normalize(Workspace.LocalPath);
+        {
+            if (!Uri.TryCreate(Value.GetString(), UriKind.Absolute, out var Workspace) || !Workspace.IsFile) continue;
+            string localPath = Workspace.LocalPath;
+            if (localPath.Length >= 4 && localPath[0] is '/' or '\\' &&
+                char.IsAsciiLetter(localPath[1]) && localPath[2] == ':' && localPath[3] is '/' or '\\')
+                localPath = localPath[1..];
+            return ManagerPaths.Normalize(localPath);
+        }
         return "";
     }
 

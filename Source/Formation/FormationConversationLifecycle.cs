@@ -129,8 +129,7 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
                 Target.Archived = Flag(Annotations, "archived");
                 Target.Title = Text(Annotations, "title") is { Length: > 0 } Title ? Title : Target.Title;
             }
-            Target.Busy = Text(Row, "status") != "CASCADE_RUN_STATUS_IDLE" || Flag(Row, "notFullyIdle") || Flag(Row, "hasRunningSubagents") ||
-                Row.TryGetProperty("backgroundTaskCount", out var Count) && Count.GetInt32() > 0;
+            Target.Busy = !AntigravityDesktopClient.IsIdle(Row);
         }
         return ExpandedList;
     }

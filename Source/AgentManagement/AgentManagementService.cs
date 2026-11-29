@@ -10,15 +10,27 @@ public sealed partial class AgentManagementService
     private readonly RelayCoordinator Coordinator;
     private readonly IAgentCatalog Catalog;
     private readonly string CliPath;
+    internal const int DefaultSessionMax = 3;
+    internal const int DefaultCrossAgentMax = 3;
 
     #region Requests
     public AgentManagementService(RelayStore Store, RelayCoordinator Coordinator, IAgentCatalog Catalog, string CliPath, Func<ManagerSettings>? LoadSettings = null)
+        : this(Store, Coordinator, Catalog, CliPath, LoadSettings, ReadNativeCliSessionAsync, OpenCliSessionStore)
+    {
+    }
+
+    internal AgentManagementService(RelayStore Store, RelayCoordinator Coordinator, IAgentCatalog Catalog, string CliPath,
+        Func<ManagerSettings>? LoadSettings,
+        Func<ManagerSettings, Workbench.eWorkbenchProviderKind, RelayCliSession, string, CancellationToken, Task<RelayCliSession?>> ReadNativeCliSession,
+        Func<Workbench.eWorkbenchProviderKind, RelayCliSessionStore> OpenRelayCliSessions)
     {
         this.Store = Store;
         this.Coordinator = Coordinator;
         this.Catalog = Catalog;
         this.CliPath = CliPath;
         this.LoadSettings = LoadSettings ?? SettingsStore.Load;
+        this.ReadNativeCliSession = ReadNativeCliSession;
+        this.OpenRelayCliSessions = OpenRelayCliSessions;
     }
 
     public async Task<object> ExecuteAsync(RelayRequest Request, CancellationToken Cancellation)
@@ -28,8 +40,13 @@ public sealed partial class AgentManagementService
         if (Request.Command == "agent_ping") return new { ready = true };
         if (Request.Command == "agent_doctor" && Request.Arguments.TryGetProperty("instance", out var CursorSelector) && CursorSelector.GetString() == CursorRelayRunner.InstanceId) return await RequireCursor().DoctorAsync(Cancellation);
         if (Request.Command == "agent_doctor") return await AgentDoctor.RunAsync(Settings, CliPath, Request.Arguments.TryGetProperty("instance", out var DoctorInstance) ? DoctorInstance.GetString() : Caller.Id, Cancellation);
-        var CallerSession = await RequireCallerAsync(Settings, Caller, Request.ThreadId, Cancellation);
         var Arguments = Request.Arguments;
+        if (Request.Command == "agent_start")
+        {
+            if (Arguments.TryGetProperty("formation_run_id", out _)) throw new InvalidOperationException("编队标识只能由管理器内部派发写入");
+            return await StartAsync(Settings, Caller, Request.ThreadId, Arguments, "", Cancellation);
+        }
+        await RequireCallerAsync(Settings, Caller, Request.ThreadId, Cancellation);
         if (Request.Command is "dsh_create" or "dsh_rename" or "dsh_send" or "dsh_reply")
         {
             var OptionDict = Arguments.EnumerateObject().ToDictionary(Property => Property.Name.Replace('_', '-'), Property => Property.Value.GetString()!);
@@ -50,26 +67,32 @@ public sealed partial class AgentManagementService
                 return await Catalog.ProjectsAsync(ResolveInstance(Settings, Text(Arguments, "instance")), Cancellation);
             case "agent_sessions":
             {
-                if (Text(Arguments, "instance") == AntigravityRelayRunner.InstanceId) return await ListAntigravitySessionsAsync(Arguments, Cancellation);
-                if (Text(Arguments, "instance") == DshRelayRunner.InstanceId) return await DshCli.QueryAsync("sessions", Settings.Dsh, Arguments, Cancellation);
-                if (Text(Arguments, "instance") == CursorRelayRunner.InstanceId)
+                string instance = Text(Arguments, "instance");
+                if (instance == AntigravityRelayRunner.InstanceId) return await ListAntigravitySessionsAsync(Arguments, Cancellation);
+                if (instance is (CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or DshRelayRunner.InstanceId) && Number(Arguments, "offset", 0) == 0)
+                    Arguments = await PreferRegisteredExternalSessionAsync(Settings, instance, Arguments, null, Cancellation);
+                if (instance == DshRelayRunner.InstanceId) return await DshCli.QueryAsync("sessions", Settings.Dsh, Arguments, Cancellation);
+                if (instance == CursorRelayRunner.InstanceId)
                 {
                     if (OptionalText(Arguments, "project") is not null) throw new InvalidOperationException("Cursor CLI 会话不使用 project 筛选 请按会话 ID 或完整名称查找");
-                    return RequireCursor().List(OptionalText(Arguments, "session"), Number(Arguments, "offset", 0));
+                    var Cursor = RequireCursor();
+                    string? selector = OptionalText(Arguments, "session");
+                    var SessionList = Cursor.List(selector, Number(Arguments, "offset", 0));
+                    if (selector is not null)
+                        foreach (var Session in SessionList)
+                            await Cursor.RequireRestrictedWorkbenchSessionAsync(Session, Cancellation);
+                    return SessionList;
                 }
-                if (Text(Arguments, "instance") == ClaudeRelayRunner.InstanceId)
+                if (instance == ClaudeRelayRunner.InstanceId)
                 {
                     if (OptionalText(Arguments, "project") is not null) throw new InvalidOperationException("Claude Code 会话请按 ID 或完整名称查找");
                     return RequireClaude().List(OptionalText(Arguments, "session"), Number(Arguments, "offset", 0));
                 }
-                var Target = ResolveInstance(Settings, Text(Arguments, "instance"));
+                var Target = ResolveInstance(Settings, instance);
                 string? ProjectSelector = OptionalText(Arguments, "project");
                 var Project = ProjectSelector is null ? null : await ResolveProjectAsync(Target, ProjectSelector, Cancellation);
-                return Catalog.Sessions(Target, Project, OptionalText(Arguments, "session"), Number(Arguments, "offset", 0));
+                return ListCodexSessions(Target, Project, OptionalText(Arguments, "session"), Number(Arguments, "offset", 0));
             }
-            case "agent_start":
-                if (Arguments.TryGetProperty("formation_run_id", out _)) throw new InvalidOperationException("编队标识只能由管理器内部派发写入");
-                return await StartAsync(Settings, CallerSession, Arguments, "", Cancellation);
             case "agent_inbox":
             {
                 string After = OptionalText(Arguments, "after") ?? "";
@@ -156,6 +179,9 @@ public sealed partial class AgentManagementService
                             var Project = await ResolveProjectAsync(Item.Channel.WorkerInstance, Item.Channel.ProjectId, Cancellation);
                             if (Session.ProjectId.Length != 0 ? Session.ProjectId != Project.Id : AgentCatalog.NormalizePath(Session.Cwd) != AgentCatalog.NormalizePath(Project.Path)) throw new InvalidOperationException("核对的会话不属于原目标项目");
                         }
+                        else if (Item.Channel.WorkingDirectory.Length != 0 && (Session.Cwd.Length == 0 ||
+                            AgentCatalog.NormalizePath(Session.Cwd) != AgentCatalog.NormalizePath(Item.Channel.WorkingDirectory)))
+                            throw new InvalidOperationException("核对的会话不在原目标工作目录");
                         else if (Item.Channel.WorkerThreadId.Length == 0 && Item.Channel.CreateTitle.Length == 0) throw new InvalidOperationException("历史任务缺少原目标信息 无法确认创建结果");
                         await Coordinator.ReconcileAsync(Caller.Id, Request.ThreadId, Item.Id, Session.Id, Session.Title);
                     }
@@ -202,7 +228,6 @@ public sealed partial class AgentManagementService
         if (!Guid.TryParseExact(FormationRunId, "N", out _)) throw new InvalidOperationException("编队运行 ID 无效");
         var Settings = LoadSettings();
         var Caller = ResolveInstance(Settings, InstanceId);
-        var Main = new AgentCaller(Caller, ThreadId, Catalog.Session(Caller, ThreadId).Title);
         if (SeatProviders.IsExternal(Text(Arguments, "instance")))
         {
             var Request = JsonNode.Parse(Arguments.GetRawText())!.AsObject();
@@ -210,68 +235,124 @@ public sealed partial class AgentManagementService
             if (Request["worker_limits"] is JsonObject Limits) Limits["subagent_max"] = 0;
             Arguments = JsonSerializer.SerializeToElement(Request);
         }
-        return StartAsync(Settings, Main, Arguments, FormationRunId, Cancellation);
+        return StartAsync(Settings, Caller, ThreadId, Arguments, FormationRunId, Cancellation);
     }
 
     internal Task StopFormationAsync(string FormationRunId, string TaskId) => Coordinator.CancelFormationAsync(FormationRunId, TaskId);
 
-    private async Task<object> StartAsync(ManagerSettings Settings, AgentCaller Main, JsonElement Arguments, string FormationRunId, CancellationToken Cancellation)
+    private async Task<object> StartAsync(ManagerSettings Settings, InstanceProfile Caller, string ThreadId, JsonElement Arguments, string FormationRunId, CancellationToken Cancellation)
     {
-        var (Caller, ThreadId, MainTitle, MainDshServerUrl) = Main;
+        string? requestedInstance = OptionalText(Arguments, "instance");
+        string? requestedMode = ReadNullableString(Arguments, "review_mode");
+        bool isExternal = requestedInstance is not null && RelaySessionIdentity.IsExternal(requestedInstance);
+        if (isExternal && requestedMode == RelayReviewPolicy.WorkerSelf)
+            RelayReviewPolicy.ValidateWorker(requestedMode, requestedInstance!, 0);
+        var Main = await RequireCallerAsync(Settings, Caller, ThreadId, Cancellation);
         string Key = new RelaySessionIdentity(Caller.Id, ThreadId).RootKey + "/" + Text(Arguments, "request_id");
         var Existing = Store.FindRequest(Key);
         if (Existing is not null && Existing.Channel.FormationRunId != FormationRunId) throw new InvalidOperationException("同一请求标识属于其他编队或普通联调");
-        var Workspace = ReadWorkspace(Arguments);
-        if (Existing is null && Workspace is null) throw new InvalidOperationException("新任务必须声明 workspace.access 只读任务填 read_only 写入任务同时提供 write_paths");
-        string Instance = Text(Arguments, "instance");
-        string? Thinking = ReadModelOption(Arguments, "thinking");
-        if (Thinking is { Length: > 0 } && Instance is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or DshRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId)
-            throw new InvalidOperationException("执行端 " + Instance + " 不支持 thinking");
-        if (Instance == CursorRelayRunner.InstanceId) return await StartCursorAsync(Settings, Main, Arguments, Existing, Workspace, Key, FormationRunId, Cancellation);
-        if (Instance == AntigravityRelayRunner.InstanceId) return await StartAntigravityAsync(Main, Arguments, Existing, Workspace, Key, FormationRunId, Cancellation);
-        if (Instance == DshRelayRunner.InstanceId) return await StartDshAsync(Settings, Main, Arguments, Existing, Workspace, Key, FormationRunId, Cancellation);
-        if (Instance == ClaudeRelayRunner.InstanceId) return await StartClaudeAsync(Main, Arguments, Existing, Workspace, Key, FormationRunId, Cancellation);
+        var Workspace = ReadWorkspace(Arguments) ?? Existing?.Workspace
+            ?? throw new InvalidOperationException("新任务必须声明 workspace.access 只读任务填 read_only 写入任务同时提供 write_paths");
+        string Instance = requestedInstance ?? throw new InvalidOperationException("缺少参数 instance");
+        string reviewMode = RelayReviewPolicy.Resolve(requestedMode, Workspace.Access);
+        var Limits = ReadDispatchLimits(Arguments, Caller, ThreadId, Existing);
+        var WorkerLimits = isExternal ? ReadExternalWorkerLimits(Arguments, Instance) : ReadWorkerLimits(Arguments, Existing?.WorkerLimits ?? Limits);
+        if (!isExternal) RelayReviewPolicy.ValidateWorker(reviewMode, Instance, WorkerLimits.SubagentMax);
+        if (isExternal)
+        {
+            var (Normalized, WarningList) = NormalizeExternalStartArguments(Arguments, Instance);
+            Arguments = FormationRunId.Length == 0 && Instance != AntigravityRelayRunner.InstanceId
+                ? await PreferRegisteredExternalSessionAsync(Settings, Instance, Normalized, Existing, Cancellation) : Normalized;
+            return Instance switch
+            {
+                CursorRelayRunner.InstanceId => await StartCursorAsync(Settings, Main, Arguments, Existing, Workspace, Key, FormationRunId, Limits, WorkerLimits, WarningList, reviewMode, Cancellation),
+                AntigravityRelayRunner.InstanceId => await StartAntigravityAsync(Main, Arguments, Existing, Workspace, Key, FormationRunId, Limits, WorkerLimits, WarningList, reviewMode, Cancellation),
+                DshRelayRunner.InstanceId => await StartDshAsync(Settings, Main, Arguments, Existing, Workspace, Key, FormationRunId, Limits, WorkerLimits, WarningList, reviewMode, Cancellation),
+                _ => await StartClaudeAsync(Main, Arguments, Workspace, Key, FormationRunId, Limits, WorkerLimits, WarningList, reviewMode, Cancellation)
+            };
+        }
+        string? Thinking = ReadNullableString(Arguments, "thinking");
         if (Thinking is not null && !RelayLimits.CodexThinkingList.Contains(Thinking))
             throw new InvalidOperationException("thinking 必须为 " + string.Join(" ", RelayLimits.CodexThinkingList));
-        string? Model = ReadModelOption(Arguments, "model");
-        foreach (string Parameter in new[] { "cwd", "cursor_cli_path" })
-            if (Arguments.TryGetProperty(Parameter, out _)) throw new InvalidOperationException(Parameter + " 不适用于 Codex 实例");
+        string? Model = ReadNullableString(Arguments, "model");
+        if (Arguments.TryGetProperty("cursor_cli_path", out _)) throw new InvalidOperationException("cursor_cli_path 不适用于 Codex 实例");
         var Target = ResolveInstance(Settings, Instance);
         string? ProjectSelector = OptionalText(Arguments, "project");
-        var Project = ProjectSelector is null ? null : await ResolveProjectAsync(Target, ProjectSelector, Cancellation);
         string? CreateTitle = OptionalText(Arguments, "create_title");
         string? SessionSelector = OptionalText(Arguments, "session");
         if ((CreateTitle is null) == (SessionSelector is null)) throw new InvalidOperationException("session 与 create_title 必须且只能提供一个");
         if (CreateTitle?.Length > 120) throw new InvalidOperationException("create_title 最多 120 字符");
-        AgentSession? Worker = SessionSelector is null ? null : Unique(Catalog.Sessions(Target, Project, SessionSelector, 0), "会话", Item => Item.Id, Item => Item.Title);
+        string? Cwd = OptionalText(Arguments, "cwd");
+        if (Cwd is not null)
+        {
+            if (!Path.IsPathFullyQualified(Cwd)) throw new InvalidOperationException("Codex cwd 必须是绝对目录");
+            Cwd = ManagerPaths.Normalize(Cwd);
+            if (Existing is null && !Directory.Exists(Cwd)) throw new DirectoryNotFoundException("Codex cwd 目录不存在 " + Cwd);
+            if (Existing is not null && (Existing.Channel.WorkingDirectory.Length == 0 ||
+                AgentCatalog.NormalizePath(Existing.Channel.WorkingDirectory) != AgentCatalog.NormalizePath(Cwd)))
+                throw new InvalidOperationException("同一请求标识对应的 Codex cwd 发生变化");
+        }
+        var Project = ProjectSelector is not null ? await ResolveProjectAsync(Target, ProjectSelector, Cancellation)
+            : Existing?.Channel.ProjectId is { Length: > 0 } StoredProject && Cwd is not null ? await ResolveProjectAsync(Target, StoredProject, Cancellation)
+            : Existing is null && Cwd is not null ? await FindProjectByCwdAsync(Target, Cwd, Cancellation) : null;
+        if (CreateTitle is not null && Cwd is not null && Project is not null && AgentCatalog.NormalizePath(Project.Path) != AgentCatalog.NormalizePath(Cwd))
+            throw new InvalidOperationException("Codex project 和 cwd 指向不同目录");
+        AgentSession? Worker = SessionSelector is null ? null : SelectCodexSession(Target, Project, SessionSelector, Existing, FormationRunId.Length == 0);
+        if (Worker is not null && Cwd is not null && (Worker.Cwd.Length == 0 || AgentCatalog.NormalizePath(Worker.Cwd) != AgentCatalog.NormalizePath(Cwd)))
+            throw new InvalidOperationException("已有 Codex 会话须沿用原工作目录");
         if (FormationRunId.Length != 0 && Thinking is not null)
             Thinking = Existing?.Channel.WorkerThinking ?? FormationModelOptions.ResolveEffort(Target, Model ?? "", Thinking, UseInstanceDefault: Worker is null);
         if (Existing is null && Worker is not null) await Catalog.RequireIdleAsync(Target, Worker.Id, Cancellation);
         var Route = new RelayChannel
         {
-            MainInstance = Caller, MainThreadId = ThreadId, MainTitle = MainTitle, MainDshServerUrl = MainDshServerUrl,
+            MainInstance = Caller, MainThreadId = ThreadId, MainTitle = Main.Title, MainDshServerUrl = Main.DshServerUrl,
             WorkerInstance = Target, WorkerThreadId = Worker?.Id ?? "", WorkerTitle = Worker?.Title ?? CreateTitle!,
             ProjectId = Project?.Id ?? "", CreateTitle = CreateTitle ?? "", CallbackCliPath = CliPath,
+            WorkingDirectory = Existing?.Channel.WorkingDirectory ?? Worker?.Cwd ?? Project?.Path ?? Cwd ?? "",
             WorkerModel = string.IsNullOrWhiteSpace(Model) ? "" : Model, WorkerThinking = Thinking ?? "",
             FormationRunId = FormationRunId,
             TimeoutMinutes = Number(Arguments, "timeout_minutes", 60)
         };
         if (!File.Exists(CliPath)) throw new FileNotFoundException("回调 CLI 尚未部署", CliPath);
-        int SubagentMax = ReadSubagentMax(Arguments, Caller, ThreadId, Existing);
         var Item = await Coordinator.DispatchAsync(Caller.Id, ThreadId, Key, Text(Arguments, "title"), Text(Arguments, "instructions"), Text(Arguments, "acceptance"), Route,
-            Number(Arguments, "session_max", 1), SubagentMax,
-            CreateTitle is null ? null : TaskItem => Catalog.CreateAsync(Target, Project, CreateTitle, RelayCoordinator.BuildWorkerPrompt(TaskItem), TaskItem.Channel.WorkerModel, TaskItem.Channel.WorkerThinking, Cancellation),
-            Number(Arguments, "cross_agent_max", 1), ReadWorkerLimits(Arguments, SubagentMax), ReadTreeBudget(Arguments), Workspace);
+            Limits.SessionMax, Limits.SubagentMax,
+            CreateTitle is null ? null : TaskItem => Catalog.CreateAsync(Target, Project, Cwd ?? "", CreateTitle, RelayCoordinator.BuildWorkerPrompt(TaskItem), TaskItem.Channel.WorkerModel, TaskItem.Channel.WorkerThinking, Cancellation),
+            Limits.CrossAgentMax, WorkerLimits, ReadTreeBudget(Arguments), Workspace, ReviewMode: reviewMode);
         string Instruction = Item.State switch
         {
             eRelayState.Running => RelayLimits.WaitInstruction(Item),
             eRelayState.DispatchUncertain or eRelayState.ReturnUncertain => "投递状态待核对 请查看任务记录与目标对话 不得自动重复创建或发送",
             _ => "按已保存的任务状态继续处理 不得重新执行已完成或终止的任务"
         };
-        return new { task_id = Item.Id, state = RelayLimits.StateText(Item.State), instance_id = Target.Id, project_id = Project?.Id ?? "", thread_id = Item.Channel.WorkerThreadId, model = Item.Channel.WorkerModel, thinking = Item.Channel.WorkerThinking, session_max = Item.SessionMax, subagent_max = Item.SubagentMax, cross_agent_max = Item.CrossAgentMax, worker_limits = Item.WorkerLimits, tree_budget = Item.TreeBudget, tree_depth = Item.TreeDepth, workspace = Item.Workspace, instruction = Instruction };
+        return new { task_id = Item.Id, state = RelayLimits.StateText(Item.State), instance_id = Target.Id, project_id = Item.Channel.ProjectId, thread_id = Item.Channel.WorkerThreadId, cwd = Item.Channel.WorkingDirectory, model = Item.Channel.WorkerModel, thinking = Item.Channel.WorkerThinking, session_max = Item.SessionMax, subagent_max = Item.SubagentMax, cross_agent_max = Item.CrossAgentMax, worker_limits = Item.WorkerLimits, tree_budget = Item.TreeBudget, tree_depth = Item.TreeDepth, workspace = Item.Workspace, review_mode = Item.ReviewMode, review = DescribeReview(Item), instruction = Instruction, warnings = Array.Empty<string>() };
     }
 
-    private static string? ReadModelOption(JsonElement Arguments, string Name)
+    internal static (JsonElement Arguments, List<string> WarningList) NormalizeExternalStartArguments(JsonElement Arguments, string Instance)
+    {
+        var UnusedList = Instance switch
+        {
+            CursorRelayRunner.InstanceId => new[] { "project", "thinking" },
+            ClaudeRelayRunner.InstanceId => new[] { "project", "thinking", "cursor_cli_path" },
+            DshRelayRunner.InstanceId => new[] { "model", "thinking", "cursor_cli_path" },
+            AntigravityRelayRunner.InstanceId => new[] { "project", "model", "thinking", "cursor_cli_path" },
+            _ => throw new ArgumentOutOfRangeException(nameof(Instance))
+        };
+        var WarningList = new List<string>();
+        JsonObject? Normalized = null;
+        foreach (string Name in UnusedList)
+        {
+            if (!Arguments.TryGetProperty(Name, out _)) continue;
+            string? Value = ReadNullableString(Arguments, Name);
+            if (Name != "thinking" && !string.IsNullOrWhiteSpace(Value))
+                throw new InvalidOperationException("执行端 " + Instance + " 不支持 " + Name);
+            Normalized ??= JsonNode.Parse(Arguments.GetRawText())!.AsObject();
+            Normalized.Remove(Name);
+            WarningList.Add("执行端 " + Instance + " 已忽略 " + Name);
+        }
+        return (Normalized is null ? Arguments : JsonSerializer.SerializeToElement(Normalized), WarningList);
+    }
+
+    private static string? ReadNullableString(JsonElement Arguments, string Name)
     {
         if (!Arguments.TryGetProperty(Name, out var Value) || Value.ValueKind == JsonValueKind.Null) return null;
         if (Value.ValueKind != JsonValueKind.String) throw new InvalidOperationException(Name + " 必须为字符串");
@@ -288,30 +369,51 @@ public sealed partial class AgentManagementService
         return new() { Access = Text(Value, "access"), WritePathList = Value.TryGetProperty("write_paths", out var Paths) ? Paths.EnumerateArray().Select(PathValue => PathValue.GetString()!).ToList() : new() };
     }
 
-    private int ReadSubagentMax(JsonElement Arguments, InstanceProfile Caller, string ThreadId, RelayTask? Existing) => Number(Arguments, "subagent_max", Existing?.SubagentMax ?? Store.IncomingTask(Caller.Id, ThreadId)?.WorkerLimits.SubagentMax ?? RelayLimits.DefaultSubagentMax);
-
-    private static RelayAgentLimits? ReadWorkerLimits(JsonElement Arguments, int SubagentMax)
+    private RelayAgentLimits ReadDispatchLimits(JsonElement Arguments, InstanceProfile Caller, string ThreadId, RelayTask? Existing)
     {
-        if (!Arguments.TryGetProperty("worker_limits", out var Limits)) return null;
+        var Inherited = Existing is null ? Store.IncomingTask(Caller.Id, ThreadId)?.WorkerLimits : null;
+        return new()
+        {
+            SubagentMax = Number(Arguments, "subagent_max", Existing?.SubagentMax ?? Inherited?.SubagentMax ?? RelayLimits.DefaultSubagentMax),
+            SessionMax = Number(Arguments, "session_max", Existing?.SessionMax ?? Inherited?.SessionMax ?? DefaultSessionMax),
+            CrossAgentMax = Number(Arguments, "cross_agent_max", Existing?.CrossAgentMax ?? Inherited?.CrossAgentMax ?? DefaultCrossAgentMax)
+        };
+    }
+
+    internal static RelayAgentLimits ReadExternalWorkerLimits(JsonElement Arguments, string Instance)
+    {
+        var Limits = ReadWorkerLimits(Arguments, new() { SubagentMax = 0, SessionMax = 0, CrossAgentMax = 0 });
+        if (Limits.SubagentMax != 0 || Limits.SessionMax != 0 || Limits.CrossAgentMax != 0)
+            throw new InvalidOperationException("执行端 " + Instance + " 的 worker_limits 必须全部为零");
+        return Limits;
+    }
+
+    private static RelayAgentLimits ReadWorkerLimits(JsonElement Arguments, RelayAgentLimits Default)
+    {
+        if (!Arguments.TryGetProperty("worker_limits", out var Limits)) return Default;
         foreach (var Property in Limits.EnumerateObject())
             if (Property.Name is not ("subagent_max" or "session_max" or "cross_agent_max")) throw new InvalidOperationException("未知下级预算 " + Property.Name);
-        return new() { SubagentMax = Number(Limits, "subagent_max", SubagentMax), SessionMax = Number(Limits, "session_max", Number(Arguments, "session_max", 1)), CrossAgentMax = Number(Limits, "cross_agent_max", Number(Arguments, "cross_agent_max", 1)) };
+        return new() { SubagentMax = Number(Limits, "subagent_max", Default.SubagentMax), SessionMax = Number(Limits, "session_max", Default.SessionMax), CrossAgentMax = Number(Limits, "cross_agent_max", Default.CrossAgentMax) };
     }
 
     #endregion
 
     #region Queries
+    private static object? DescribeReview(RelayTask Item) => Item.Review is { } Review ? new { passed = Review.Passed, feedback = Review.Feedback } : null;
+
     private static object Describe(RelayTask Item) => new
     {
         task_id = Item.Id, parent_task_id = Item.ParentTaskId, title = Item.Title,
         state = RelayLimits.StateText(Item.State), display_state = RelayLimits.ProgressStateText(Item.State, Item.Outcome, Item.ProgressStage),
         outcome = Item.Outcome, summary = Item.Result, artifacts = Item.ArtifactList,
+        review_mode = Item.ReviewMode, review = DescribeReview(Item),
         main = new { instance_id = Item.Channel.MainInstance.Id, instance_kind = RelaySessionIdentity.Kind(Item.Channel.MainInstance.Id), thread_id = Item.Channel.MainThreadId, notification = RelaySessionIdentity.PullsResults(Item.Channel.MainInstance.Id) ? "inbox" : "desktop" },
         worker = new { instance_id = Item.Channel.WorkerInstance.Id, instance_kind = RelaySessionIdentity.Kind(Item.Channel.WorkerInstance.Id), thread_id = Item.Channel.WorkerThreadId, project_id = Item.Channel.ProjectId, create_title = Item.Channel.CreateTitle, cwd = Item.Channel.WorkingDirectory, model = Item.Channel.WorkerModel, thinking = Item.Channel.WorkerThinking },
         worker_limits = Item.WorkerLimits,
         tree_budget = Item.TreeBudget, tree_root_id = Item.TreeRootId, tree_depth = Item.TreeDepth,
         workspace = new { access = Item.Workspace.Access, write_path_count = Item.Workspace.WritePathList.Count },
         progress_stage = Item.ProgressStage, progress = Item.ProgressMessage, progress_at = Item.ProgressAt,
+        now = Item.ProgressNow, done = Item.ProgressDoneList, left = Item.ProgressLeftList, files = Item.ProgressFileList,
         recovery_count = Item.RecoveryCount,
         recent_event_excerpts = Item.EventList.TakeLast(2).Select(Text => Text.Length > 512 ? Text[..512] + "…" : Text).ToArray()
     };
@@ -327,6 +429,13 @@ public sealed partial class AgentManagementService
     {
         var ProjectList = await Catalog.ProjectsAsync(Instance, Cancellation);
         return Unique(ProjectList.Where(Item => Item.Id == Selector || Item.Name == Selector || Path.IsPathFullyQualified(Selector) && AgentCatalog.NormalizePath(Item.Path) == AgentCatalog.NormalizePath(Selector)).ToList(), "项目", Item => Item.Id, Item => Item.Name);
+    }
+
+    private async Task<AgentProject?> FindProjectByCwdAsync(InstanceProfile Instance, string Cwd, CancellationToken Cancellation)
+    {
+        string path = AgentCatalog.NormalizePath(Cwd);
+        var ProjectList = (await Catalog.ProjectsAsync(Instance, Cancellation)).Where(Item => AgentCatalog.NormalizePath(Item.Path) == path).ToList();
+        return ProjectList.Count == 0 ? null : Unique(ProjectList, "项目", Item => Item.Id, Item => Item.Name);
     }
 
     private static T Unique<T>(List<T> MatchList, string Kind, Func<T, string> Id, Func<T, string> Name)

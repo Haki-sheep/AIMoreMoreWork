@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using CodexInstanceManager;
@@ -68,6 +69,8 @@ internal static class AgentManagementTests
         using var Host = new RelayHost(Coordinator, PipeName, Service);
         var Instances = await CliAsync(new[] { "instances" }, Root, PipeName, Settings);
         Require(Instances.GetArrayLength() == 2, "console CLI crosses real named pipe and returns registry");
+        VerifyCallerEnvironment(Settings);
+        await VerifyExternalParametersAsync(Root, PipeName, Settings);
         var Request = Start("mixed-same", "main", "session-a");
         var Same = await StartAsync(Request, Root, PipeName, Settings);
         string SameId = Same.GetProperty("task_id").GetString()!;
@@ -174,19 +177,265 @@ internal static class AgentManagementTests
         var InvalidThinking = Start("invalid-thinking", "second", "session-b");
         InvalidThinking["thinking"] = "High";
         await RejectAsync(() => StartAsync(InvalidThinking, Root, PipeName, Settings), "Codex thinking is a strict case-sensitive enum", "thinking 必须为");
-        foreach (string External in new[] { "cursor", "claude", "dsh", "antigravity" })
-        {
-            var Unsupported = Start("unsupported-thinking-" + External, External, "session-b");
-            Unsupported["thinking"] = "high";
-            await RejectAsync(() => StartAsync(Unsupported, Root, PipeName, Settings), "external workers reject thinking before connecting", External + " 不支持 thinking");
-        }
         Require(Store.Count() == BeforeInvalidOptions, "invalid thinking creates no task or dispatch");
         var LooseSessions = await CliAsync(new[] { "sessions", "--instance", "second", "--session", "loose-session" }, Root, PipeName, Settings);
         Require(LooseSessions[0].GetProperty("Id").GetString() == "loose-session" && Catalog.ProjectCalls == ProjectCalls, "CLI lists standalone sessions without a project option");
+        await VerifyCodexCwdAsync(Root, PipeName, Settings, Coordinator, Catalog);
+        await VerifyProgressAndWaitAsync(Root, PipeName, Settings, Bridge, Store);
+        await VerifyReviewModesAsync(Root, PipeName, Settings, Coordinator, Catalog, Bridge, Store);
+        await VerifyReviewDefaultsAsync(Root, PipeName, Settings, Coordinator);
+        await VerifyWorkerSelfDispatchRestrictionsAsync(Root, PipeName, Settings, Catalog, Bridge, Store);
         await VerifySubagentDefaultsAsync(Root, PipeName, Settings, Coordinator, Store);
         await VerifyCatalogAsync(Root);
         VerifyCliRelocation(Path.Combine(Root, "cli-relocation"));
         Console.WriteLine($"PASS agent management {Count} assertions; fixture={Root}");
+    }
+
+    private static void VerifyCallerEnvironment(ManagerSettings Settings)
+    {
+        var EnvironmentDict = new Dictionary<string, string>
+        {
+            ["CODEX_HOME"] = Settings.InstanceList[0].HomePath,
+            ["CODEX_THREAD_ID"] = "codex-thread",
+            ["ANTIGRAVITY_CONVERSATION_ID"] = "antigravity-thread"
+        };
+        Func<string, string?> ReadEnvironment = Name => EnvironmentDict.GetValueOrDefault(Name);
+
+        (string InstanceId, string ThreadId) ResolveCliCaller(string? Selector = null, string? ThreadId = null)
+        {
+            var Identity = CallStatic<object>(typeof(AgentCli), "ResolveCaller", Settings, Selector, ThreadId, ReadEnvironment);
+            var Type = Identity.GetType();
+            return ((string)Type.GetProperty("InstanceId")!.GetValue(Identity)!, (string)Type.GetProperty("ThreadId")!.GetValue(Identity)!);
+        }
+
+        string ResolveMcpThread(string InstanceId, string? BoundThread = null, string? MetadataThread = null) =>
+            CallStatic<string>(typeof(RelayMcp), "ResolveThreadId", InstanceId, BoundThread, MetadataThread, ReadEnvironment);
+
+        Require(ResolveCliCaller() == ("antigravity", "antigravity-thread"),
+            "Antigravity CLI binds the provider conversation even with inherited Codex environment");
+        Require(ResolveCliCaller("main", "explicit") == ("main", "explicit"),
+            "explicit CLI identity takes precedence over environment");
+        Require(ResolveMcpThread("antigravity") == "antigravity-thread",
+            "Antigravity MCP reads its provider session environment");
+        EnvironmentDict.Remove("ANTIGRAVITY_CONVERSATION_ID");
+        EnvironmentDict["CLAUDE_CODE_SESSION_ID"] = "claude-thread";
+        Require(ResolveCliCaller() == ("claude", "claude-thread") && ResolveMcpThread("claude") == "claude-thread", "Claude CLI and MCP bind the native session environment");
+        Require(ResolveMcpThread("claude", BoundThread: "bound") == "bound" && ResolveMcpThread("claude", MetadataThread: "metadata") == "metadata",
+            "MCP binding and metadata take precedence over environment");
+        EnvironmentDict.Remove("CLAUDE_CODE_SESSION_ID");
+        Require(ResolveCliCaller() == ("main", "codex-thread") && ResolveMcpThread("main") == "codex-thread", "Codex CLI and MCP retain environment recognition");
+    }
+
+    private static async Task VerifyExternalParametersAsync(string Root, string PipeName, ManagerSettings Settings)
+    {
+        foreach (string External in new[] { "cursor", "claude", "dsh", "antigravity" })
+        {
+            var RequestDict = Start("external-limits-" + External, External, "session-b");
+            RequestDict["project"] = (External == "dsh" ? "default" : null)!;
+            RequestDict["thinking"] = "high";
+            if (External != "cursor") RequestDict["cursor_cli_path"] = "";
+            if (External is "dsh" or "antigravity") RequestDict["model"] = null!;
+            var (Arguments, WarningList) = CallStatic<(JsonElement, List<string>)>(typeof(AgentManagementService), "NormalizeExternalStartArguments",
+                JsonSerializer.SerializeToElement(RequestDict), External);
+            Require(!Arguments.TryGetProperty("thinking", out _) && WarningList.Count == (External is "cursor" ? 2 : External == "antigravity" ? 4 : 3),
+                "external options downgrade unsupported thinking and empty inapplicable values " + External);
+            var Leaf = CallStatic<RelayAgentLimits>(typeof(AgentManagementService), "ReadExternalWorkerLimits", Arguments, External);
+            Require(Leaf.SubagentMax == 0 && Leaf.SessionMax == 0 && Leaf.CrossAgentMax == 0, "omitted external worker limits default to zero " + External);
+            RequestDict["worker_limits"] = new { cross_agent_max = 0 };
+            Leaf = CallStatic<RelayAgentLimits>(typeof(AgentManagementService), "ReadExternalWorkerLimits", JsonSerializer.SerializeToElement(RequestDict), External);
+            Require(Leaf.SubagentMax == 0 && Leaf.SessionMax == 0 && Leaf.CrossAgentMax == 0, "partial external worker limits default to zero " + External);
+            RequestDict["worker_limits"] = new { cross_agent_max = 1 };
+            await RejectAsync(() => StartAsync(RequestDict, Root, PipeName, Settings), "positive external leaf budget rejected before contacting provider", "worker_limits 必须全部为零");
+        }
+    }
+
+    private static async Task VerifyProgressAndWaitAsync(string Root, string PipeName, ManagerSettings Settings, FakeBridge Bridge, RelayStore Store)
+    {
+        var TaskRecord = await StartAsync(Start("progress-and-wait", "main", "progress-worker"), Root, PipeName, Settings);
+        string id = TaskRecord.GetProperty("task_id").GetString()!;
+        string ProgressPath = Path.Combine(Root, "progress.json");
+        File.WriteAllText(ProgressPath, JsonSerializer.Serialize(new
+        {
+            task_id = id, stage = "progress", now = "检查回调", done = new[] { "接线" }, left = new[] { "运行测试" }, files = new[] { "AgentCli.cs" }
+        }));
+        await CliAsync(["progress", "--json-file", ProgressPath], Root, PipeName, Settings, "progress-worker");
+        var Status = await CliAsync(["status", "--task-id", id], Root, PipeName, Settings);
+        Require(Status.GetProperty("now").GetString() == "检查回调" && Status.GetProperty("done")[0].GetString() == "接线" &&
+            Status.GetProperty("left")[0].GetString() == "运行测试" && Status.GetProperty("files")[0].GetString() == "AgentCli.cs", "CLI progress survives IPC and status returns structured snapshot");
+        Require(!CallStatic<bool>(typeof(AgentCli), "IsWaitReady", Status), "running task without outcome still waits");
+        var ReturnGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Bridge.ReturnGate = ReturnGate;
+        try
+        {
+            string ReportPath = Path.Combine(Root, "review-report.json");
+            File.WriteAllText(ReportPath, JsonSerializer.Serialize(new
+            {
+                task_id = id, outcome = "completed", summary = "回调已核对", artifacts = Array.Empty<string>(), review = new { passed = true, feedback = "验收通过" }
+            }));
+            await CliAsync(["report", "--json-file", ReportPath], Root, PipeName, Settings, "progress-worker");
+            Require(Store.Get(id).State == eRelayState.Returning, "result is durable while desktop notification is blocked");
+            using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var Wait = await CliAsync(["wait", "--task-ids", id], Root, PipeName, Settings, Cancellation: Deadline.Token);
+            Require(Wait.GetProperty("ready")[0].GetProperty("outcome").GetString() == "completed", "wait exits while desktop notification is still blocked");
+            Status = await CliAsync(["status", "--task-id", id], Root, PipeName, Settings);
+            Require(Status.GetProperty("review").GetProperty("passed").GetBoolean() && Status.GetProperty("review").GetProperty("feedback").GetString() == "验收通过",
+                "CLI structured review survives outbox delivery and appears in status");
+            await CliAsync(["accept", "--task-id", id], Root, PipeName, Settings);
+        }
+        finally
+        {
+            Bridge.ReturnGate = null;
+            ReturnGate.SetResult();
+        }
+    }
+
+    private static async Task VerifyReviewModesAsync(string Root, string PipeName, ManagerSettings Settings, RelayCoordinator Coordinator,
+        FakeCatalog Catalog, FakeBridge Bridge, RelayStore Store)
+    {
+        var ModeList = new[]
+        {
+            (Mode: "caller_subagent", Before: "调用方开只读审核子代理", After: "调用方开只读审核子代理"),
+            (Mode: "caller_direct", Before: "调用方直接核对结果与产物", After: "调用方直接核对结果与产物"),
+            (Mode: "worker_self", Before: "执行侧独立自审", After: "核对执行侧审核摘要")
+        };
+        foreach (var Strategy in ModeList)
+        {
+            var Request = Start("review-mode-" + Strategy.Mode, "main", null);
+            Request.Remove("session");
+            Request["create_title"] = "验收策略 " + Strategy.Mode;
+            Request["review_mode"] = Strategy.Mode;
+            int createCount = Catalog.CreateCount;
+            int taskCount = Store.Count();
+            int deliveryCount = Bridge.SentList.Count;
+            var Started = await StartAsync(Request, Root, PipeName, Settings);
+            string id = Started.GetProperty("task_id").GetString()!;
+            string workerThread = Started.GetProperty("thread_id").GetString()!;
+            var Replay = await RelayTests.CallMcpAsync("main", "main-thread", "agent_start", Request, PipeName);
+            string startInstruction = Started.GetProperty("instruction").GetString()!;
+            Require(Started.GetProperty("review_mode").GetString() == Strategy.Mode && Replay.GetProperty("review_mode").GetString() == Strategy.Mode &&
+                Replay.GetProperty("task_id").GetString() == id && startInstruction.Contains(Strategy.Before) && !startInstruction.Contains("review=passed"),
+                "CLI and MCP start share the explicit review mode and replay its original task before approval");
+            await VerifyReviewStatusAsync(id, Strategy.Mode, null, Root, PipeName, Settings);
+
+            var Changed = new Dictionary<string, object>(Request)
+            {
+                ["review_mode"] = Strategy.Mode == "caller_subagent" ? "caller_direct" : "caller_subagent"
+            };
+            await RejectAsync(() => StartAsync(Changed, Root, PipeName, Settings), "CLI rejects a changed review mode under the same request_id", "review_mode");
+            await RejectAsync(() => RelayTests.CallMcpAsync("main", "main-thread", "agent_start", Changed, PipeName),
+                "MCP rejects a changed review mode under the same request_id", "review_mode");
+            if (Strategy.Mode == "worker_self")
+            {
+                Changed.Remove("review_mode");
+                await RejectAsync(() => StartAsync(Changed, Root, PipeName, Settings),
+                    "removing explicit worker_self would change its mode to caller_direct for a read-only task", "review_mode");
+            }
+            Require(Store.Count() == taskCount + 1 && Catalog.CreateCount == createCount + 1 && Bridge.SentList.Count == deliveryCount &&
+                Store.Get(id).ReviewMode == Strategy.Mode && Store.Get(id).State == eRelayState.Running,
+                "replay and rejected mode changes create no new task, session or delivery");
+
+            var Evidence = new RelayReviewReport(true, "核对工作区产物与验证输出");
+            await Coordinator.ReportAsync("main", workerThread, id, "completed", "已记录执行结果", new(), Review: Evidence);
+            await VerifyReviewStatusAsync(id, Strategy.Mode, Evidence, Root, PipeName, Settings);
+            using var Deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            var Wait = await CliAsync(["wait", "--task-ids", id], Root, PipeName, Settings, Cancellation: Deadline.Token);
+            var Ready = Wait.GetProperty("ready")[0];
+            string waitInstruction = Ready.GetProperty("instruction").GetString()!;
+            string notification = Bridge.SentList.Last().Prompt;
+            bool selfReviewed = Strategy.Mode == "worker_self";
+            Require(Ready.GetProperty("review_mode").GetString() == Strategy.Mode && waitInstruction.Contains(Strategy.After) &&
+                waitInstruction.Contains("accept") && waitInstruction.Contains("review=passed") == selfReviewed,
+                "wait provides the requested acceptance strategy and marks a passing worker-side review only for worker_self");
+            Require(Bridge.SentList.Last().Thread == "main-thread" && notification.Contains(Strategy.After) &&
+                notification.Contains("accept") && notification.Contains("review=passed") == selfReviewed,
+                "desktop notification uses the same review strategy");
+            await CliAsync(["accept", "--task-id", id], Root, PipeName, Settings);
+        }
+    }
+
+    private static async Task VerifyReviewStatusAsync(string Id, string Mode, RelayReviewReport? Evidence, string Root, string PipeName, ManagerSettings Settings)
+    {
+        var CliStatus = await CliAsync(["status", "--task-id", Id], Root, PipeName, Settings);
+        var McpStatus = await RelayTests.CallMcpAsync("main", "main-thread", "agent_task", new { task_id = Id }, PipeName);
+        foreach (var Status in new[] { CliStatus, McpStatus })
+        {
+            var Review = Status.GetProperty("review");
+            Require(Status.GetProperty("review_mode").GetString() == Mode &&
+                (Evidence is null ? Review.ValueKind == JsonValueKind.Null
+                    : Review.GetProperty("passed").GetBoolean() == Evidence.Passed && Review.GetProperty("feedback").GetString() == Evidence.Feedback),
+                "agent_task and CLI status preserve mode and structured review evidence");
+        }
+    }
+
+    private static async Task VerifyReviewDefaultsAsync(string Root, string PipeName, ManagerSettings Settings, RelayCoordinator Coordinator)
+    {
+        foreach (string access in new[] { "read_only", "write" })
+        {
+            string mode = access == "read_only" ? "caller_direct" : "caller_subagent";
+            foreach (string form in new[] { "omitted", "null", "empty" })
+            {
+                var Request = Start("review-default-" + access + "-" + form, "main", "default-review-worker");
+                if (access == "write") Request["workspace"] = new { access, write_paths = new[] { Path.Combine(Root, "review-fixture") } };
+                if (form != "omitted") Request["review_mode"] = form == "null" ? null! : "";
+                var Started = await StartAsync(Request, Root, PipeName, Settings);
+                string id = Started.GetProperty("task_id").GetString()!;
+                var Replay = await RelayTests.CallMcpAsync("main", "main-thread", "agent_start", Request, PipeName);
+                Require(Started.GetProperty("review_mode").GetString() == mode && Replay.GetProperty("review_mode").GetString() == mode &&
+                    Replay.GetProperty("task_id").GetString() == id, "omitted, null and empty review defaults follow workspace access in CLI and MCP");
+                Request["review_mode"] = mode;
+                var Explicit = await StartAsync(Request, Root, PipeName, Settings);
+                Require(Explicit.GetProperty("task_id").GetString() == id, "the explicit effective default replays the same request");
+                await VerifyReviewStatusAsync(id, mode, null, Root, PipeName, Settings);
+                await Coordinator.CancelAsync(id);
+            }
+        }
+    }
+
+    private static async Task VerifyWorkerSelfDispatchRestrictionsAsync(string Root, string PipeName, ManagerSettings Settings, FakeCatalog Catalog,
+        FakeBridge Bridge, RelayStore Store)
+    {
+        int createCount = Catalog.CreateCount;
+        int taskCount = Store.Count();
+        int deliveryCount = Bridge.SentList.Count;
+        foreach (string target in new[] { "cursor", "claude", "dsh", "antigravity", "main" })
+        {
+            var Request = Start("invalid-worker-self-" + target, target, null);
+            Request.Remove("session");
+            Request.Remove("project");
+            Request["create_title"] = "尚未创建的执行会话";
+            Request["review_mode"] = "worker_self";
+            if (target == "main") Request["worker_limits"] = new { subagent_max = 0, session_max = 0, cross_agent_max = 0 };
+            await RejectAsync(() => StartAsync(Request, Root, PipeName, Settings),
+                "worker_self requires a Codex worker with native subagent budget before creating a session", "worker_self");
+            await RejectAsync(() => RelayTests.CallMcpAsync("main", "main-thread", "agent_start", Request, PipeName),
+                "MCP worker_self validates the target and budget before dispatch", "worker_self");
+        }
+        Require(Catalog.CreateCount == createCount && Store.Count() == taskCount && Bridge.SentList.Count == deliveryCount,
+            "unsupported worker_self creates no task or session and sends no delivery");
+    }
+
+    private static async Task VerifyCodexCwdAsync(string Root, string PipeName, ManagerSettings Settings, RelayCoordinator Coordinator, FakeCatalog Catalog)
+    {
+        var ProjectRequest = Start("cwd-project", "second", "project-worker");
+        ProjectRequest.Remove("project");
+        ProjectRequest["cwd"] = Root;
+        var ProjectTask = await StartAsync(ProjectRequest, Root, PipeName, Settings);
+        Require(ProjectTask.GetProperty("project_id").GetString() == "project" && Catalog.LastSessionProject?.Id == "project",
+            "Codex cwd selects an existing registered project");
+        await Coordinator.CancelAsync(ProjectTask.GetProperty("task_id").GetString()!);
+        string RawCwd = Path.Combine(Root, "unregistered-directory");
+        Directory.CreateDirectory(RawCwd);
+        var DirectoryRequest = Start("cwd-standalone", "second", null);
+        DirectoryRequest.Remove("project");
+        DirectoryRequest["cwd"] = RawCwd;
+        DirectoryRequest["create_title"] = "独立目录执行会话";
+        DirectoryRequest["model"] = "provider-model";
+        DirectoryRequest["thinking"] = "high";
+        var DirectoryTask = await StartAsync(DirectoryRequest, Root, PipeName, Settings);
+        Require(DirectoryTask.GetProperty("cwd").GetString() == RawCwd && DirectoryTask.GetProperty("project_id").GetString() == "" &&
+            Catalog.LastCreateCwd == RawCwd && Catalog.LastCreateProject is null && Catalog.LastCreateOptions == ("provider-model", "high"),
+            "Codex opens an unregistered cwd with the requested worker model and thinking");
+        await Coordinator.CancelAsync(DirectoryTask.GetProperty("task_id").GetString()!);
     }
 
     private static async Task VerifySubagentDefaultsAsync(string Root, string PipeName, ManagerSettings Settings, RelayCoordinator Coordinator, RelayStore Store)
@@ -195,6 +444,23 @@ internal static class AgentManagementTests
         Require(MissingLimits.SubagentMax == 3 && MissingLimits.WorkerLimits.SubagentMax == 3, "omitted task and executor budgets deserialize as three instead of implicit zero");
         var DisabledLimits = JsonSerializer.Deserialize<RelayTask>("{\"SubagentMax\":0,\"WorkerLimits\":{\"SubagentMax\":0}}")!;
         Require(DisabledLimits.SubagentMax == 0 && DisabledLimits.WorkerLimits.SubagentMax == 0, "saved explicit zero remains disabled after loading");
+        var RootIdList = new List<string>();
+        for (int index = 0; index <= 3; index++)
+        {
+            var RequestDict = Start("implicit-budget-" + index, "main", "worker-" + index);
+            RequestDict.Remove("session_max");
+            RequestDict.Remove("cross_agent_max");
+            if (index == 3)
+                await RejectAsync(() => StartAsync(RequestDict, Root, PipeName, Settings), "fourth omitted session dispatch exceeds default concurrency", "session_max 上限 3");
+            else
+            {
+                var TaskRecord = await StartAsync(RequestDict, Root, PipeName, Settings);
+                Require(TaskRecord.GetProperty("session_max").GetInt32() == 3 && TaskRecord.GetProperty("cross_agent_max").GetInt32() == 3,
+                    "omitted root concurrency defaults to three in both modes");
+                RootIdList.Add(TaskRecord.GetProperty("task_id").GetString()!);
+            }
+        }
+        foreach (string taskId in RootIdList) await Coordinator.CancelAsync(taskId);
         foreach (int Limit in new[] { 3, 1, 0 })
         {
             var RequestDict = Start("default-root-" + Limit, "main", "session-a");
@@ -206,7 +472,10 @@ internal static class AgentManagementTests
             Require(Started.GetProperty("subagent_max").GetInt32() == Limit && Started.GetProperty("worker_limits").GetProperty("SubagentMax").GetInt32() == Limit, "omitted root and worker defaults preserve configured Subagent budget " + Limit);
             var ChildRequestDict = Start("default-child-" + Limit, "main", "session-c");
             ChildRequestDict.Remove("subagent_max");
+            ChildRequestDict.Remove("session_max");
+            ChildRequestDict.Remove("cross_agent_max");
             var Child = await StartAsync(ChildRequestDict, Root, PipeName, Settings, "session-a");
+            Require(Child.GetProperty("session_max").GetInt32() == 1 && Child.GetProperty("cross_agent_max").GetInt32() == 1, "omitted child concurrency inherits upstream limits");
             Require(Child.GetProperty("subagent_max").GetInt32() == Limit && Child.GetProperty("worker_limits").GetProperty("SubagentMax").GetInt32() == Limit, "omitted child limit inherits parent budget including explicit zero " + Limit);
             await Coordinator.CancelAsync(Child.GetProperty("task_id").GetString()!);
             var EscalationDict = Start("default-escalation-" + Limit, "main", "session-d");
@@ -295,12 +564,12 @@ internal static class AgentManagementTests
         return await CliAsync(new[] { "start", "--json-file", FilePath }, Root, PipeName, Settings, CallerThread);
     }
 
-    private static async Task<JsonElement> CliAsync(string[] Arguments, string Root, string PipeName, ManagerSettings Settings, string CallerThread = "main-thread")
+    private static async Task<JsonElement> CliAsync(string[] Arguments, string Root, string PipeName, ManagerSettings Settings, string CallerThread = "main-thread", CancellationToken Cancellation = default)
     {
         using var Input = new MemoryStream();
         using var Output = new MemoryStream();
         using var Error = new StringWriter();
-        int Exit = await AgentCli.RunAsync(Arguments.Concat(new[] { "--caller-instance", "main", "--caller-thread", CallerThread }).ToArray(), Input, Output, Error, Environment.ProcessPath!, CancellationToken.None, PipeName, () => Settings, Path.Combine(Root, "outbox"));
+        int Exit = await AgentCli.RunAsync(Arguments.Concat(new[] { "--caller-instance", "main", "--caller-thread", CallerThread }).ToArray(), Input, Output, Error, Environment.ProcessPath!, Cancellation, PipeName, () => Settings, Path.Combine(Root, "outbox"));
         if (Exit != 0)
         {
             using var Problem = JsonDocument.Parse(Error.ToString());
@@ -345,10 +614,14 @@ internal static class AgentManagementTests
     #endregion
 
     #region Fixtures
+    private static T CallStatic<T>(Type Owner, string Method, params object?[] ArgumentList) =>
+        (T)Owner.GetMethod(Method, BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, ArgumentList)!;
+
     private sealed class FakeBridge : IRelayBridge
     {
         public List<(string Thread, string Prompt)> SentList { get; } = new();
         public (string Model, string Thinking) LastWorkerOptions { get; private set; }
+        public TaskCompletionSource? ReturnGate { get; set; }
 
         public Task SendAsync(InstanceProfile Instance, string ThreadId, string Prompt, string Model, string Thinking, CancellationToken Cancellation)
         {
@@ -358,6 +631,7 @@ internal static class AgentManagementTests
 
         public Task SendAsync(InstanceProfile Instance, string ThreadId, string Prompt, string Model, CancellationToken Cancellation)
         {
+            if (ThreadId == "main-thread" && ReturnGate is { } Hold) return Hold.Task.WaitAsync(Cancellation);
             SentList.Add((ThreadId, Prompt));
             return Task.CompletedTask;
         }
@@ -373,12 +647,19 @@ internal static class AgentManagementTests
         public int ProjectCalls { get; private set; }
         public AgentProject? LastSessionProject { get; private set; }
         public AgentProject? LastCreateProject { get; private set; }
+        public string LastCreateCwd { get; private set; } = "";
         public (string Model, string Thinking) LastCreateOptions { get; private set; }
         public FakeCatalog(string Root) => this.Root = Root;
         public Task<List<AgentProject>> ProjectsAsync(InstanceProfile Instance, CancellationToken Cancellation) { ProjectCalls++; return Task.FromResult(new List<AgentProject> { new("project", "项目 有空格", Root, true) }); }
         public AgentSession Session(InstanceProfile Instance, string Id) => new(Id, Id, "project", Root);
         public List<AgentSession> Sessions(InstanceProfile Instance, AgentProject? Project, string? Selector, int Offset) { LastSessionProject = Project; return Duplicate ? new() { Session(Instance, "dup-a"), Session(Instance, "dup-b") } : new() { Session(Instance, Selector!) }; }
         public Task RequireIdleAsync(InstanceProfile Instance, string ThreadId, CancellationToken Cancellation) => Busy ? Task.FromException(new InvalidOperationException("fixture active")) : Task.CompletedTask;
+        public Task<RelayThread> CreateAsync(InstanceProfile Instance, AgentProject? Project, string Cwd, string Title, string Prompt, string Model, string Thinking, CancellationToken Cancellation)
+        {
+            LastCreateCwd = Cwd;
+            return CreateAsync(Instance, Project, Title, Prompt, Model, Thinking, Cancellation);
+        }
+
         public Task<RelayThread> CreateAsync(InstanceProfile Instance, AgentProject? Project, string Title, string Prompt, string Model, string Thinking, CancellationToken Cancellation)
         {
             LastCreateOptions = (Model, Thinking);

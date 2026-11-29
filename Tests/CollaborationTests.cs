@@ -274,7 +274,7 @@ internal static class CollaborationTests
         Directory.CreateDirectory(SkillRoot);
         File.WriteAllText(Path.Combine(SkillRoot, "SKILL.md"), "fixture");
         File.WriteAllText(Path.Combine(SkillRoot, "config.json"), JsonSerializer.Serialize(new { cli_path = Environment.ProcessPath }));
-        var Settings = new ManagerSettings { InstanceList = new() { Instance }, SelectedId = Instance.Id };
+        var Settings = new ManagerSettings { InstanceList = new() { Instance }, SelectedId = Instance.Id, Library = new() { RepositoryPath = Path.Combine(Root, "offline-repository") } };
         var Report = await AgentDoctor.RunAsync(Settings, Environment.ProcessPath!, Instance.Id, CancellationToken.None, (_, _) => System.Threading.Tasks.Task.FromResult(new List<string> { "list_projects", "read_thread", "create_thread", "send_message_to_thread" }));
         Require(Report.Healthy && !JsonSerializer.Serialize(Report).Contains("private-model"), "doctor verifies paths and capabilities without leaking unrelated configuration");
         File.WriteAllText(Path.Combine(SkillRoot, "config.json"), JsonSerializer.Serialize(new { cli_path = Path.Combine(Root, "missing.exe") }));

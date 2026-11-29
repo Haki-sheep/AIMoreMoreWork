@@ -52,8 +52,11 @@ internal static class CursorRelayTests
         Require(Returned.Channel.WorkerThreadId == SessionId && Returned.ProgressStage == "started", "started event binds the expected session");
         Require(Bridge.PromptList.Count == 1 && Bridge.PromptList[0].Contains("CURSOR_MANAGER_OK"), "main callback carries actual Cursor result");
         string LogPath = Cursor.Logs.PathFor(FirstId);
-        string TraceText = File.ReadAllText(LogPath);
-        string[] EventList = File.ReadAllLines(Path.ChangeExtension(LogPath, ".jsonl"));
+        string TraceText;
+        using (var Reader = OpenLogReader(LogPath)) TraceText = Reader.ReadToEnd();
+        var EventList = new List<string>();
+        using (var Reader = OpenLogReader(Path.ChangeExtension(LogPath, ".jsonl")))
+            while (Reader.ReadLine() is { } Line) EventList.Add(Line);
         Require(TraceText.Contains("最终输出") && EventList.Any(Line => { using var Event = JsonDocument.Parse(Line); return Event.RootElement.GetProperty("type").GetString() == "tool_call"; }), "persisted execution trace records actual tool events before result return");
         Require(Cursor.Session(SessionId).LastTaskId == FirstId, "session links to its latest task log");
         await Coordinator.ReviewAsync("main", "main-thread", FirstId);
@@ -97,6 +100,11 @@ internal static class CursorRelayTests
         await StartAsync(Request("return-failed"));
         var FailedReturn = await AwaitAsync("return-failed", Item => Item.State == eRelayState.ReturnUncertain);
         Require(FailedReturn.Result == "CURSOR_MANAGER_OK" && Directory.EnumerateFiles(Path.Combine(Root, "outbox"), "*.pending.json").Any(), "unconfirmed main callback preserves result and local outbox");
+        var Pending = Directory.EnumerateFiles(Path.Combine(Root, "outbox"), "*.pending.json")
+            .Select(FilePath => JsonSerializer.Deserialize<RelayRequest>(File.ReadAllBytes(FilePath))!)
+            .Single(Request => Request.Arguments.GetProperty("task_id").GetString() == FailedReturn.Id);
+        Require(FailedReturn.Review == RelayWorkerReport.ReadReview(Pending.Arguments) && FailedReturn.Review is { Passed: true, Feedback: "审核通过" },
+            "Cursor keeps the same structured review for ledger and outbox replay");
         Bridge.FailReturn = false;
         await Coordinator.RetryReturnAsync(FailedReturn.Id);
         await Coordinator.ReviewAsync("main", "main-thread", FailedReturn.Id);
@@ -112,6 +120,9 @@ internal static class CursorRelayTests
     #endregion
 
     #region Checks
+    private static StreamReader OpenLogReader(string PathValue) =>
+        new(File.Open(PathValue, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
     private static async Task VerifyRestartAsync(string Root, ManagerSettings Settings, string CliPath)
     {
         var Fake = new FakeCli { Hold = true };
@@ -139,6 +150,9 @@ internal static class CursorRelayTests
             Require(Rejected, "wrong session malformed output and relative artifacts fail closed");
         }
         Require(CursorRelayRunner.ParseResult(Outer("工具前的说明" + Valid, SessionId), SessionId, Valid).Summary == "verified", "terminal narration does not corrupt the final structured assistant response");
+        string Envelope = "审查完成喵～\n<mm-report>" + Valid + "</mm-report>";
+        Require(CursorRelayRunner.ParseResult(Outer(Envelope, SessionId), SessionId, Envelope).Summary == "verified",
+            "Cursor accepts a tagged worker report alongside the final assistant narration");
         bool MismatchRejected = false;
         try { CursorRelayRunner.ParseResult(Outer(Valid, SessionId), SessionId, "different final response"); } catch (InvalidDataException) { MismatchRejected = true; }
         Require(MismatchRejected, "terminal result must agree with the final assistant response");
@@ -198,7 +212,7 @@ internal static class CursorRelayTests
                 try { await Task.Delay(Timeout.Infinite, Cancellation); }
                 catch (OperationCanceledException) { Cancelled.TrySetResult(); throw; }
             }
-            string Result = BadPayload ? "invalid result" : JsonSerializer.Serialize(new { outcome = "completed", summary = "CURSOR_MANAGER_OK", artifacts = Array.Empty<string>() });
+            string Result = BadPayload ? "invalid result" : JsonSerializer.Serialize(new { outcome = "completed", summary = "CURSOR_MANAGER_OK", artifacts = Array.Empty<string>(), review = new { passed = true, feedback = "审核通过" } });
             await OnLine(JsonSerializer.Serialize(new { type = "assistant", message = new { content = new[] { new { type = "text", text = Result } } }, session_id = SessionId }));
             await OnLine(JsonSerializer.Serialize(new { type = "result", subtype = "success", is_error = false, result = "工具前的说明" + Result, session_id = SessionId }));
             return new(0, "", "");

@@ -55,6 +55,17 @@ public sealed partial class RelayCoordinator
         return Parent;
     }
 
+    private static void ResetProgress(RelayTask Item, string message)
+    {
+        Item.ProgressStage = "";
+        Item.ProgressMessage = message;
+        Item.ProgressNow = "";
+        Item.ProgressDoneList.Clear();
+        Item.ProgressLeftList.Clear();
+        Item.ProgressFileList.Clear();
+        Item.ProgressAt = null;
+    }
+
     private async Task ResumeCoreAsync(RelayTask Item)
     {
         if (Item.Channel.WorkerInstance.Id == ClaudeRelayRunner.InstanceId)
@@ -62,10 +73,8 @@ public sealed partial class RelayCoordinator
             if (Item.Outcome.Length != 0 || Item.Channel.WorkerThreadId.Length == 0) throw new InvalidOperationException("Claude Code 续跑需要未回报的原会话");
             (Claude ?? throw new InvalidOperationException("当前管理器未启用 Claude Code 执行端")).Prepare(Item);
             Item.RecoveryCount++;
-            Item.ProgressStage = "";
-            Item.ProgressMessage = "等待 Claude Code 原会话续跑";
-            Item.ProgressAt = null;
-            Change(Item, eRelayState.Running, "正在续跑 Claude Code 原会话");
+            ResetProgress(Item, "等待 Claude Code 原会话续跑");
+            ReserveSession(Item, eRelayState.Running, "正在续跑 Claude Code 原会话", Item.Channel.WorkerInstance.Id, Item.Channel.WorkerThreadId);
             ArmDeadline(Item);
             LaunchClaude(Item, true);
             return;
@@ -75,7 +84,7 @@ public sealed partial class RelayCoordinator
             if (Antigravity is null || Item.Outcome.Length != 0 || Item.Channel.WorkerThreadId.Length == 0)
                 throw new InvalidOperationException("Antigravity 恢复需要仍未回报的原桌面会话");
             Item.RecoveryCount++;
-            Change(Item, eRelayState.Running, "恢复 Antigravity 原轮次监测");
+            ReserveSession(Item, eRelayState.Running, "恢复 Antigravity 原轮次监测", Item.Channel.WorkerInstance.Id, Item.Channel.WorkerThreadId);
             ArmDeadline(Item);
             LaunchAntigravity(Item, true);
             return;
@@ -84,7 +93,7 @@ public sealed partial class RelayCoordinator
         {
             if (Item.Outcome.Length != 0) throw new InvalidOperationException("任务已有结果 禁止重复执行");
             Item.RecoveryCount++;
-            Change(Item, eRelayState.Running, "恢复 DSH 原请求监测 不创建会话或重复发送消息");
+            ReserveSession(Item, eRelayState.Running, "恢复 DSH 原请求监测 不创建会话或重复发送消息", Item.Channel.WorkerInstance.Id, Item.Channel.WorkerThreadId);
             ArmDeadline(Item);
             LaunchDsh(Item, true);
             return;
@@ -99,7 +108,7 @@ public sealed partial class RelayCoordinator
         if (Item.Outcome.Length != 0) throw new InvalidOperationException("任务已有执行结果 禁止重新执行");
         RequireRecoverableParent(Item);
         Item.RecoveryCount++;
-        Change(Item, eRelayState.Recovering, "收到续跑请求 正在恢复原执行会话");
+        ReserveSession(Item, eRelayState.Recovering, "收到续跑请求 正在恢复原执行会话", Item.Channel.WorkerInstance.Id, Item.Channel.WorkerThreadId);
         using var Timeout = CancellationTokenSource.CreateLinkedTokenSource(Lifetime.Token);
         Timeout.CancelAfter(TimeSpan.FromSeconds(RelayLimits.RequestTimeoutSeconds));
         try
@@ -111,9 +120,7 @@ public sealed partial class RelayCoordinator
                 string Prompt = $"[AIMoreMoreWork 原任务恢复]\n任务 ID 和执行会话保持不变 本消息继续用户已授权的原任务\n先核对会话历史 已生成产物和仍在运行的脚本 从尚未完成的位置继续 不要重复已完成操作\n未结束下级任务 ID {string.Join(" ", ChildList)}\n已有下级仍由原任务追踪 不得重新创建或重复派发 对应写入范围仍由下级独占 先验收下级再整合\n\n{BuildWorkerPrompt(Item)}";
                 Change(Item, eRelayState.DispatchUncertain, "正在向原执行会话投递续跑消息 若管理器中途退出必须核对送达情况");
                 await Bridge.SendToRunningAsync(Item.Channel.WorkerInstance, Item.Channel.WorkerThreadId, Prompt, Item.Channel.WorkerModel, Item.Channel.WorkerThinking, Timeout.Token);
-                Item.ProgressStage = "";
-                Item.ProgressMessage = "已投递续跑消息 等待执行方确认开始";
-                Item.ProgressAt = null;
+                ResetProgress(Item, "已投递续跑消息 等待执行方确认开始");
             }
             Change(Item, eRelayState.Running, Idle ? "续跑消息已送达原执行会话 已恢复结果接收" : "原执行会话仍在运行 已恢复结果接收 未重复投递");
             ArmDeadline(Item);
@@ -131,12 +138,20 @@ public sealed partial class RelayCoordinator
     {
         if (Item.Outcome.Length != 0) throw new InvalidOperationException("任务已有结果 禁止重新执行");
         ValidateText(Item.Channel.WorkerThreadId, "原 Cursor 会话 ID", 128);
-        await (Cursor ?? throw new InvalidOperationException("当前管理器未启用 Cursor 执行端")).PrepareAsync(Item, Lifetime.Token);
+        var CursorRunner = Cursor ?? throw new InvalidOperationException("当前管理器未启用 Cursor 执行端");
         Item.RecoveryCount++;
-        Item.ProgressStage = "";
-        Item.ProgressMessage = "等待 Cursor 原会话续跑确认";
-        Item.ProgressAt = null;
-        Change(Item, eRelayState.Running, "正在启动 Cursor 原会话续跑 请先检查历史和产物");
+        ReserveSession(Item, eRelayState.Recovering, "收到 Cursor 续跑请求 正在准备原会话", Item.Channel.WorkerInstance.Id, Item.Channel.WorkerThreadId);
+        try
+        {
+            await CursorRunner.PrepareAsync(Item, Lifetime.Token);
+            ResetProgress(Item, "等待 Cursor 原会话续跑确认");
+            Change(Item, eRelayState.Running, "正在启动 Cursor 原会话续跑 请先检查历史和产物");
+        }
+        catch
+        {
+            if (Item.State == eRelayState.Recovering) Change(Item, eRelayState.Interrupted, "Cursor 原会话准备失败 已恢复阻塞状态");
+            throw;
+        }
         ArmDeadline(Item);
         LaunchCursor(Item);
     }

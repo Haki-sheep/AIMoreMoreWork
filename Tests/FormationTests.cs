@@ -560,9 +560,9 @@ internal static class FormationTests
             async Task<FormationAttempt> Dispatch(string Id, string Kind, string Operation) =>
                 (FormationAttempt)await Call("dispatch", new { run_id = RunId, task_id = Id, kind = Kind, operation_id = Operation });
 
-            async Task Report(FormationAttempt Attempt, string Summary, List<string>? ArtifactList = null)
+            async Task Report(FormationAttempt Attempt, string Summary, List<string>? ArtifactList = null, RelayReviewReport? Review = null)
             {
-                await Coordinator.ReportAsync(Attempt.InstanceId, Attempt.SessionId, Attempt.RelayId, "completed", Summary, ArtifactList ?? new(), false);
+                await Coordinator.ReportAsync(Attempt.InstanceId, Attempt.SessionId, Attempt.RelayId, "completed", Summary, ArtifactList ?? new(), false, Review: Review);
                 Require(Relay.Get(Attempt.RelayId).Channel.FormationRunId == RunId && !Relay.Get(Attempt.RelayId).ReturnNotificationQueued,
                     "编队标识持久化且回传不进入旧通知队列");
                 await Service.ProcessResultsAsync(CancellationToken.None);
@@ -627,9 +627,15 @@ internal static class FormationTests
                 var Review = TaskSnapshot(Trigger).AttemptList[^1];
                 Require(Review.Kind == eFormationAttemptKind.Review && Review.State == eFormationAttemptState.Running, "提交触发只读审核派发");
                 if (Round == 3) RunningSibling = await Dispatch(Remaining, "execute", "running-sibling");
-                await Report(Review, """{"passed":false,"feedback":"保留已完成工作 只补验收点"}""");
+                if (Round == 1)
+                    await Report(Review, """{"passed":true,"feedback":"旧版摘要"}""",
+                        Review: new(false, "保留已完成工作 只补验收点"));
+                else
+                    await Report(Review, """{"passed":false,"feedback":"保留已完成工作 只补验收点"}""");
                 var Snapshot = Store.Get(RunId);
-                Require(Snapshot.TaskList.Single(Item => Item.Id == Trigger).ReviewList.Count == Round, "每次提交审核计数唯一");
+                var ReviewList = Snapshot.TaskList.Single(Item => Item.Id == Trigger).ReviewList;
+                Require(ReviewList.Count == Round && !ReviewList[^1].Passed && ReviewList[^1].Feedback == "保留已完成工作 只补验收点",
+                    "结构化审核优先于旧摘要 旧摘要仍可用于审核 每次计数唯一");
                 if (Round < 3) Require(Snapshot.HandoffList.Count == 0, "前两次拒绝不能触发接管");
             }
             await Service.ProcessResultsAsync(CancellationToken.None);

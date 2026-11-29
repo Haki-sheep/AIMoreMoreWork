@@ -33,6 +33,10 @@ internal sealed record FormationModelOptions(string Default, IReadOnlyList<strin
             .ThenBy(EffortRank).FirstOrDefault() ?? "";
     }
 
+    internal static Dictionary<string, List<string>> LoadModelThinking(InstanceProfile Profile) => LoadCatalog(Profile).ModelList
+        .Where(Model => !Model.Hidden).DistinctBy(Model => Model.Id)
+        .ToDictionary(Model => Model.Id, Model => Model.EffortList.Distinct(StringComparer.Ordinal).ToList(), StringComparer.Ordinal);
+
     private static int EffortRank(string Value)
     {
         var Ranking = RelayLimits.CodexThinkingList;

@@ -11,11 +11,10 @@ public static class SkillDistribution
     {
         string Home = UserRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string Cursor = Path.Combine(Home, ".cursor");
-        string? DshSetting = DshHome ?? (UserRoot is null ? Environment.GetEnvironmentVariable("DSH_HOME") : null);
         string? AgentsSetting = AgentsHome ?? (UserRoot is null ? Environment.GetEnvironmentVariable("DSH_AGENTS_HOME") : null);
-        string Dsh = string.IsNullOrWhiteSpace(DshSetting) ? Path.Combine(Home, ".dsh") : DshSetting;
+        string Dsh = ResolveDshHome(UserRoot, DshHome);
         string Agents = string.IsNullOrWhiteSpace(AgentsSetting) ? Path.Combine(Home, ".agents") : AgentsSetting;
-        if (!Path.IsPathFullyQualified(Dsh) || !Path.IsPathFullyQualified(Agents)) throw new IOException("DSH Skill 根目录必须是绝对路径");
+        if (!Path.IsPathFullyQualified(Agents)) throw new IOException("DSH Skill 根目录必须是绝对路径");
         string Gemini = Path.Combine(Home, ".gemini");
         string Claude = Path.Combine(Home, ".claude");
         return new()
@@ -26,6 +25,15 @@ public static class SkillDistribution
             new("antigravity", Path.Combine(Gemini, "config", "skills"), Directory.Exists(Gemini)),
             new("claude", Path.Combine(Claude, "skills"), Directory.Exists(Claude))
         };
+    }
+
+    internal static string ResolveDshHome(string? UserRoot, string? DshHome)
+    {
+        string? configured = string.IsNullOrWhiteSpace(DshHome) && UserRoot is null ? Environment.GetEnvironmentVariable("DSH_HOME") : DshHome;
+        string home = UserRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string path = string.IsNullOrWhiteSpace(configured) ? Path.Combine(home, ".dsh") : Environment.ExpandEnvironmentVariables(configured);
+        if (!Path.IsPathFullyQualified(path)) throw new IOException("DSH 数据目录必须是绝对路径");
+        return ManagerPaths.Normalize(path);
     }
 
     /// <summary>

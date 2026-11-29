@@ -12,22 +12,16 @@ public static class GlobalRules
     /// <summary>
     /// 只读发现已注册实例及常见 Agent 的全局规则位置
     /// </summary>
-    public static List<RuleTarget> Scan(ManagerSettings Settings, string? UserRoot = null)
+    public static List<RuleTarget> Scan(ManagerSettings Settings, string? UserRoot = null, string? DshHome = null)
     {
         string Home = UserRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var ResultList = new List<RuleTarget>();
-        foreach (var Profile in Settings.InstanceList)
-        {
-            string Root = ManagerPaths.Normalize(Profile.HomePath);
-            string Override = Path.Combine(Root, "AGENTS.override.md");
-            ResultList.Add(new("Codex · " + Profile.Name, File.Exists(Override) ? Override : Path.Combine(Root, "AGENTS.md"), Directory.Exists(Root), "md", File.Exists(Override) ? "已有 override 优先生效" : "实例全局规则"));
-        }
+        var ResultList = Settings.InstanceList.Select(CodexTarget).ToList();
         void Add(string Agent, string Root, string Relative, string Format, string Note)
         {
             ResultList.Add(new(Agent, Path.Combine(Root, Relative), Directory.Exists(Root), Format, Note));
         }
         Add("Cursor", Path.Combine(Home, ".cursor"), "rules/AI-global-rules.mdc", "mdc", "本机用户规则文件 账号规则另行管理");
-        string DshRoot = UserRoot is null ? Environment.GetEnvironmentVariable("DSH_HOME") ?? Path.Combine(Home, ".dsh") : Path.Combine(Home, ".dsh");
+        string DshRoot = SkillDistribution.ResolveDshHome(UserRoot, DshHome ?? Settings.Dsh.HomePath);
         Add("DeepSeek Harness", DshRoot, "AGENTS.md", "md", "Harness 全局规则");
         string SharedRoot = UserRoot is null ? Environment.GetEnvironmentVariable("DSH_AGENTS_HOME") ?? Path.Combine(Home, ".agents") : Path.Combine(Home, ".agents");
         if (File.Exists(Path.Combine(SharedRoot, "AGENTS.md"))) Add("共享 Agents", SharedRoot, "AGENTS.md", "md", "DeepSeek 同时读取的共享全局规则");
@@ -41,6 +35,15 @@ public static class GlobalRules
         Add("CodeBuddy", Path.Combine(Home, ".codebuddy"), "rules/AI-global-rules.mdc", "mdc", "本机用户规则文件");
         ResultList.Add(new("WorkBuddy", "", Directory.Exists(Path.Combine(Home, ".workbuddy")), "manual", "未核实官方全局文件接口 请在软件设置导入源文档"));
         return ResultList.GroupBy(Item => Item.PathValue.Length > 0 ? ManagerPaths.Normalize(Item.PathValue) : Item.Agent, StringComparer.OrdinalIgnoreCase).Select(Group => Group.First()).ToList();
+    }
+
+    internal static RuleTarget CodexTarget(InstanceProfile Profile)
+    {
+        string root = ManagerPaths.Normalize(Profile.HomePath);
+        string overridePath = Path.Combine(root, "AGENTS.override.md");
+        bool hasOverride = File.Exists(overridePath);
+        return new("Codex · " + Profile.Name, hasOverride ? overridePath : Path.Combine(root, "AGENTS.md"), Directory.Exists(root),
+            "md", hasOverride ? "已有 override 优先生效" : "实例全局规则");
     }
 
     /// <summary>

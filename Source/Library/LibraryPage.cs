@@ -409,7 +409,7 @@ public sealed class LibraryPage : UserControl
 
     private async Task DistributeSkillsAsync()
     {
-        using var Dialog = new DistributeDialog(SkillDistribution.Scan());
+        using var Dialog = new DistributeDialog(SkillDistribution.Scan(DshHome: Settings.Dsh.HomePath));
         if (Dialog.ShowThemed(FindForm(), Theme) != DialogResult.OK) return;
         var Selected = Dialog.Selected;
         var Plan = await Task.Run(() => SkillDistribution.Preview(CurrentSkillRoot(), Selected, Settings.Library.ExcludedNameList));

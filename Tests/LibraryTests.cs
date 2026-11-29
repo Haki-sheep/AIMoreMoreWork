@@ -11,11 +11,13 @@ internal static class LibraryTests
         Directory.CreateDirectory(Root);
         try
         {
+            VerifyCollaborationPackage();
             VerifyMirror(Root);
             VerifyDistribution(Root);
             VerifyRules(Root);
             VerifyRollback(Root);
             VerifySyncAll(Root);
+            VerifyDoctorAsync(Root).GetAwaiter().GetResult();
             VerifyCliAsync(Root).GetAwaiter().GetResult();
             Console.WriteLine($"PASS library {Count} assertions");
             return 0;
@@ -25,6 +27,19 @@ internal static class LibraryTests
             if (!ManagerPaths.IsUnder(Root, Path.GetTempPath())) throw new IOException("测试清理路径越界");
             Directory.Delete(Root, true);
         }
+    }
+
+    private static void VerifyCollaborationPackage()
+    {
+        string Repository = LibraryGit.FindRepository();
+        string Source = Path.Combine(Repository, SkillNames.Collaboration);
+        string Mirror = Path.Combine(Repository, "Library", "Skills", SkillNames.Collaboration);
+        string SourceSkill = Path.Combine(Source, "SKILL.md");
+        Require(File.Exists(SourceSkill) && File.Exists(Path.Combine(Mirror, "SKILL.md")), "both collaboration skill packages are present in the repository");
+        Require(File.ReadAllText(SourceSkill).Length <= 3500, "collaboration skill entry stays within the 3500-character limit");
+        string SourceHash = SkillMirror.TreeHash(Source);
+        string MirrorHash = SkillMirror.TreeHash(Mirror);
+        Require(SourceHash == MirrorHash, $"collaboration skill package and library mirror match by relative path and content SHA-256: {SourceHash} != {MirrorHash}");
     }
 
     private static void VerifyMirror(string Root)
@@ -234,6 +249,47 @@ internal static class LibraryTests
         Require(File.ReadAllText(Rule) == "updated rule" && File.ReadAllText(SecondaryRule) == "batch rule", "the execution-time process guard prevents updating the active destination");
         Settings.Library.RuleSource = Path.Combine(Root, "missing-rule.md");
         Reject<FileNotFoundException>(() => LibrarySyncAll.Sync(Settings, UserRoot: UserRoot, BackupRoot: Backup, ListRunning: () => new()), "batch fails if its rule source is missing");
+    }
+    #endregion
+
+    #region Doctor
+    private static async Task VerifyDoctorAsync(string Root)
+    {
+        string CliDirectory = Path.Combine(Root, "doctor-cli");
+        string Source = Path.Combine(CliDirectory, SkillNames.Collaboration, "SKILL.md");
+        string CliPath = Path.Combine(CliDirectory, AgentCliDeployment.FileName);
+        string Repository = Path.Combine(Root, "doctor-repository");
+        string RepositorySource = Path.Combine(Repository, SkillNames.Collaboration, "SKILL.md");
+        string Home = Path.Combine(Root, "doctor-home");
+        string Installed = Path.Combine(Home, "skills", SkillNames.Collaboration, "SKILL.md");
+        var Instance = new InstanceProfile { Id = "library-doctor", HomePath = Home, Name = "Doctor" };
+        var Settings = new ManagerSettings { InstanceList = new() { Instance }, Library = new() { RepositoryPath = Repository } };
+        Package(CliDirectory, SkillNames.Collaboration, SkillNames.Collaboration, "bundled");
+        Package(Repository, SkillNames.Collaboration, SkillNames.Collaboration, "repository");
+        File.AppendAllText(RepositorySource, "仓库版本\n");
+        File.WriteAllText(CliPath, "fixture");
+        Directory.CreateDirectory(Home);
+        File.WriteAllText(Path.Combine(Home, "config.toml"), "model='fixture'\n");
+        AgentCliDeployment.Install(Instance, CliPath, null, Path.Combine(Root, "doctor-backup"));
+        File.WriteAllText(Path.Combine(Home, "state_5.sqlite"), "fixture");
+
+        Task<AgentHealthReport> Check() => AgentDoctor.RunAsync(Settings, CliPath, Instance.Id, CancellationToken.None,
+            (_, _) => Task.FromResult(new List<string> { "list_projects", "read_thread", "create_thread", "send_message_to_thread" }));
+
+        var Report = await Check();
+        Require(Report.Healthy && Report.CheckList.Single(Item => Item.Name == "Skill 指纹").Detail.Contains(Source), "doctor compares installed SKILL.md with the adjacent bundled source first");
+        File.AppendAllText(Installed, "本机旧版本\n");
+        Report = await Check();
+        var Fingerprint = Report.CheckList.Single(Item => Item.Name == "Skill 指纹");
+        Require(!Report.Healthy && !Fingerprint.Passed && Fingerprint.Detail.Contains("请同步或重新安装") && Fingerprint.Detail.Contains(Path.GetDirectoryName(Installed)!), "doctor identifies stale installed skill and tells the user how to sync it");
+
+        File.Delete(Source);
+        File.Copy(RepositorySource, Installed, overwrite: true);
+        Report = await Check();
+        Require(Report.Healthy && Report.CheckList.Single(Item => Item.Name == "Skill 指纹").Detail.Contains(RepositorySource), "doctor checks the repository source when the CLI has no bundled copy");
+        File.Delete(RepositorySource);
+        Report = await Check();
+        Require(Report.Healthy && Report.CheckList.All(Item => Item.Name != "Skill 指纹"), "doctor still works with a valid offline installation and no source copy");
     }
     #endregion
 

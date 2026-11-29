@@ -12,7 +12,17 @@ internal static class Tests
     [STAThread]
     private static int Main(string[] ArgumentList)
     {
+        if (ArgumentList.Length == 3 && ArgumentList[0] == "--headless-live" && ArgumentList[1] is "dsh" or "antigravity")
+        {
+            Task.Run(() => WorkbenchHeadlessTests.RunAsync(ArgumentList[2], ArgumentList[1] == "dsh")).GetAwaiter().GetResult();
+            return 0;
+        }
         if (ArgumentList.Contains("--agent-appearance")) return AgentAppearanceTests.Run();
+        if (ArgumentList.Contains("--tool-dispatch")) return Task.Run(ToolDispatchTests.RunAsync).GetAwaiter().GetResult();
+        bool sessionDiagnosticsOnly = ArgumentList.Contains("--workbench-session-doctor");
+        bool codexDispatchOnly = ArgumentList.Contains("--workbench-codex-dispatch");
+        if (sessionDiagnosticsOnly || codexDispatchOnly || ArgumentList.Contains("--workbench"))
+            return Task.Run(() => WorkbenchTests.RunAsync(sessionDiagnosticsOnly, codexDispatchOnly)).GetAwaiter().GetResult();
         if (ArgumentList.Contains("--agent-appearance-live")) return AgentAppearanceTests.VerifyLive();
         if (ArgumentList.Contains("--antigravity")) return AntigravityTests.Run();
         if (ArgumentList.Contains("--library")) return LibraryTests.Run();

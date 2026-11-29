@@ -101,7 +101,25 @@ internal static class RelayCallerTests
                     await Task.Delay(500);
                     Require(!Waiting.IsCompleted, "wait 在任务执行中保持阻塞 " + Provider);
                 }
-                var Reported = await Coordinator.ReportAsync("codex-main", Shared, TaskId, "completed", "observed", new());
+                if (Provider == "antigravity") Desktop.HoldNotification = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                var Reporting = Coordinator.ReportAsync("codex-main", Shared, TaskId, "completed", "observed", new());
+                if (Desktop.HoldNotification is { } Hold)
+                {
+                    try
+                    {
+                        await Desktop.NotificationStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                        Require(Store.Get(TaskId).State == eRelayState.Returning, "桌面通知待发送时结果已落盘");
+                        using var WaitOutput = new MemoryStream();
+                        using var WaitError = new StringWriter();
+                        using var WaitDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                        int ready = await AgentCli.RunAsync(new[] { "wait", "--task-ids", TaskId, "--caller-instance", Provider, "--caller-thread", Thread },
+                            Stream.Null, WaitOutput, WaitError, Environment.ProcessPath!, WaitDeadline.Token, PipeName, () => Settings);
+                        Require(ready == 0 && JsonSerializer.Deserialize<JsonElement>(WaitOutput.ToArray()).GetProperty("ready")[0]
+                            .GetProperty("task_id").GetString() == TaskId, "wait 应在通知继续前就绪 " + WaitError);
+                    }
+                    finally { Hold.TrySetResult(); Desktop.HoldNotification = null; }
+                }
+                var Reported = await Reporting;
                 if (Waiting is not null)
                 {
                     var (WaitExit, WaitText) = await Waiting.WaitAsync(TimeSpan.FromSeconds(20));
@@ -165,9 +183,16 @@ internal static class RelayCallerTests
         public List<(string Provider, string Thread)> SentList { get; } = new();
         public List<string> DshRequestList { get; } = new();
         public bool FailDshOnce { get; set; }
+        public TaskCompletionSource? HoldNotification { get; set; }
+        public TaskCompletionSource NotificationStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<string> RequireAntigravityAsync(string ThreadId, CancellationToken Cancellation) => Task.FromResult(Title(ThreadId));
         public Task<(string Title, string HomePath)> RequireDshAsync(DshSettings Settings, string ThreadId, CancellationToken Cancellation) => Task.FromResult((Title(ThreadId), Path.GetTempPath()));
-        public Task NotifyAntigravityAsync(string ThreadId, string RequestId, string Prompt, CancellationToken Cancellation) => Record("antigravity", ThreadId, Prompt);
+        public async Task NotifyAntigravityAsync(string ThreadId, string RequestId, string Prompt, CancellationToken Cancellation)
+        {
+            NotificationStarted.TrySetResult();
+            if (HoldNotification is { } Hold) await Hold.Task.WaitAsync(Cancellation);
+            await Record("antigravity", ThreadId, Prompt);
+        }
         public Task NotifyDshAsync(DshSettings Settings, string ThreadId, string RequestId, string Prompt, CancellationToken Cancellation)
         {
             Require(Settings.ServerUrl == "http://localhost:8123", "DSH 回传使用原主会话服务配置");
@@ -179,6 +204,8 @@ internal static class RelayCallerTests
         private Task Record(string Provider, string ThreadId, string Prompt)
         {
             Require(Prompt.Contains("--caller-thread '" + ThreadId + "'"), "外部回传携带真实主会话调用参数");
+            Require(Prompt.Length < 400 && Prompt.Contains("task_id=") && Prompt.Contains("outcome=completed") &&
+                Prompt.Contains("artifact_count=0") && Prompt.Contains("observed") && Prompt.Contains("relay_accept"), "紧凑通知带任务标识 摘要 产物数量和验收入口");
             SentList.Add((Provider, ThreadId));
             return Task.CompletedTask;
         }

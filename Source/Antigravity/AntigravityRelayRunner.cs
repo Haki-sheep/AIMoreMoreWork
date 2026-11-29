@@ -3,7 +3,10 @@ using System.Text.Json;
 
 namespace CodexInstanceManager;
 
-public sealed record AntigravityReport(string Outcome, string Summary, List<string> Artifacts);
+public sealed record AntigravityReport(string Outcome, string Summary, List<string> Artifacts)
+{
+    public RelayReviewReport? Review { get; init; }
+}
 
 public sealed class AntigravityRelayRunner
 {
@@ -17,7 +20,14 @@ public sealed class AntigravityRelayRunner
         var CheckList = new List<AgentHealthCheck>();
         try
         {
-            using var Client = AntigravityDesktopClient.Connect();
+            using var Client = AntigravityDesktopClient.TryConnect();
+            if (Client is null)
+            {
+                using var Cli = await AntigravityAcpClient.OpenAsync(Cancellation);
+                int count = (await Cli.SessionsAsync(Cancellation)).Count;
+                CheckList.Add(new("Antigravity CLI · ACP", true, $"已连接 可见 {count} 个会话"));
+                return new(InstanceId, CheckList);
+            }
             CheckList.Add(new("Antigravity 桌面服务", true, Client.Version));
             bool SignedIn = await Client.SignedInAsync(Cancellation);
             CheckList.Add(new("Antigravity 登录状态", SignedIn, SignedIn ? "桌面账号已连接" : "请先登录 Antigravity App"));
@@ -33,8 +43,21 @@ public sealed class AntigravityRelayRunner
 
     public static async Task PrepareAsync(RelayTask Item, CancellationToken Cancellation, Action PersistSession)
     {
-        using var Client = AntigravityDesktopClient.Connect();
+        using var Client = AntigravityDesktopClient.TryConnect();
         var Channel = Item.Channel;
+        if (Client is null)
+        {
+            using var Cli = await AntigravityAcpClient.OpenAsync(Cancellation);
+            if (Channel.WorkingDirectory.Length == 0) throw new InvalidOperationException("Antigravity CLI 新会话需要指定 cwd");
+            if (Channel.WorkerThreadId.Length == 0)
+                Channel.WorkerThreadId = await Cli.CreateAsync(Channel.WorkingDirectory, Cancellation);
+            else if (!(await Cli.SessionsAsync(Cancellation)).Any(Session => Session.Id == Channel.WorkerThreadId &&
+                Session.Cwd.Length > 0 && ManagerPaths.Same(Channel.WorkingDirectory, Session.Cwd)))
+                throw new InvalidOperationException("Antigravity CLI 会话 ID 或工作目录不符");
+            Channel.AntigravityUsesCli = true;
+            PersistSession();
+            return;
+        }
         if (Channel.WorkerThreadId.Length == 0)
         {
             Channel.WorkerThreadId = Guid.NewGuid().ToString("D");
@@ -81,7 +104,7 @@ public sealed class AntigravityRelayRunner
             try { Result = await RunAsync(Item, Progress, Lifetime.Token, ObserveOnly); }
             catch (OperationCanceledException) when (Lifetime.IsCancellationRequested)
             {
-                if (StopRequestDict.ContainsKey(Item.Id)) await CancelOwnedTurnAsync(Item);
+                if (!Item.Channel.AntigravityUsesCli && StopRequestDict.ContainsKey(Item.Id)) await CancelOwnedTurnAsync(Item);
                 return;
             }
             catch (Exception Error)
@@ -105,6 +128,15 @@ public sealed class AntigravityRelayRunner
 
     private static async Task<AntigravityReport> RunAsync(RelayTask Item, Func<string, string, Task> Progress, CancellationToken Cancellation, bool ObserveOnly)
     {
+        if (Item.Channel.AntigravityUsesCli)
+        {
+            if (ObserveOnly) return new("needs_decision", "管理器重启后需要核对 agy 原轮次 " + Item.Channel.WorkerThreadId, []);
+            using var Cli = await AntigravityAcpClient.OpenAsync(Cancellation);
+            await Progress("started", "Antigravity CLI 正在执行");
+            string output = await Cli.RunTextAsync(Item.Channel.WorkerThreadId, Item.Channel.WorkingDirectory, BuildPrompt(Item), Cancellation);
+            var Report = RelayWorkerReport.Parse(output, "Antigravity CLI");
+            return new(Report.Outcome, Report.Summary, Report.Artifacts) { Review = Report.Review };
+        }
         using var Client = AntigravityDesktopClient.Connect();
         string Id = Item.Channel.WorkerThreadId;
         string RequestId = Guid.Parse(Item.Id).ToString("D");
@@ -181,27 +213,10 @@ public sealed class AntigravityRelayRunner
         if (!Found || !Idle || Pending) return null;
         if (Failure.Length != 0) return new("failed", Failure, new());
         if (Reply.Length == 0) return new("failed", "Antigravity 原轮次结束但没有最终回复", new());
-        var Result = JsonSerializer.Deserialize<AntigravityReport>(Reply, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        if (Result is null || Result.Outcome is not ("completed" or "needs_decision" or "failed") || string.IsNullOrWhiteSpace(Result.Summary) ||
-            Result.Summary.Length > RelayLimits.MaxTextLength || Result.Artifacts is null || Result.Artifacts.Count > 20 ||
-            Result.Artifacts.Any(Value => string.IsNullOrWhiteSpace(Value) || Value.Length > 1024 || !Path.IsPathFullyQualified(Value)))
-            throw new InvalidDataException("Antigravity 最终回复不符合 outcome summary artifacts 契约");
-        return Result;
+        var Report = RelayWorkerReport.Parse(Reply, "Antigravity");
+        return new(Report.Outcome, Report.Summary, Report.Artifacts) { Review = Report.Review };
     }
 
-    private static string BuildPrompt(RelayTask Item) => $$"""
-        [AIMoreMoreWork Antigravity 联调任务]
-        任务 ID {{Item.Id}}
-        任务 {{Item.Title}}
-        执行要求 {{Item.Instructions}}
-        验收标准 {{Item.Acceptance}}
-        工作区 {{Item.Workspace.Access}}
-        允许写入路径
-        {{string.Join("\n", Item.Workspace.WritePathList)}}
-        只读任务禁止写入文件 本轮直接完成 遵守仓库规范 不创建下级代理或会话 不调用 AIMoreMoreWork CLI 回报
-        最终回复只输出合法 JSON 不加 Markdown 围栏
-        {"outcome":"completed|needs_decision|failed","summary":"实际结果与验证证据","artifacts":["产物绝对路径"]}
-        没有产物使用空数组 无法完成时如实回报 由管理器保存并回传
-        """;
+    private static string BuildPrompt(RelayTask Item) => RelayWorkerReport.BuildPrompt(Item, "Antigravity");
     #endregion
 }

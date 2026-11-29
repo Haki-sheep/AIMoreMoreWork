@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <script id="workbench-theme-bootstrap">
+      (() => {
+        const injected = window.__WORKBENCH_CONFIG__?.theme
+        const hasInjectedTheme = injected === 'dark' || injected === 'light'
+        if (hasInjectedTheme) document.documentElement.dataset.theme = injected
+        try {
+          if (!hasInjectedTheme) document.documentElement.dataset.theme = window.localStorage.getItem('workbench.theme') === 'light' ? 'light' : 'dark'
+          const raw = window.localStorage.getItem('workbench.fonts')
+          if (!raw) return
+          const parsed = JSON.parse(raw)
+          const invalid = /^@|[\u0000-\u001F\u007F-\u009F\u2028\u2029;{}'"\\<>]/
+          const clean = (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().length <= 100 && !invalid.test(value.trim()) ? value.trim() : ''
+          const sans = clean(parsed?.fontFamily)
+          const mono = clean(parsed?.monoFontFamily)
+          const size = typeof parsed?.fontSize === 'number' && Number.isFinite(parsed.fontSize) ? Math.max(12, Math.min(20, Math.round(parsed.fontSize))) : 14
+          if (sans) document.documentElement.style.setProperty('--font-sans', `"${sans}", var(--font-sans-default)`)
+          if (mono) document.documentElement.style.setProperty('--mono', `"${mono}", var(--font-mono-default)`)
+          document.documentElement.style.setProperty('--font-size', `${size}px`)
+        } catch {}
+      })()
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/x-icon" href="%BASE_URL%favicon.ico" />
+    <title>MieDeck 工作台</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

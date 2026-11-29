@@ -24,7 +24,11 @@ public sealed class DshDesktopClient : IDisposable
     }
 
     public static Task<DshDesktopClient> ConnectAsync(DshSettings Settings, CancellationToken Cancellation) => Task.Run(() => new DshDesktopClient(DshDiscovery.Resolve(Settings)), Cancellation);
+    internal static async Task<DshDesktopClient> ConnectManagedAsync(DshSettings Settings, CancellationToken Cancellation)
+        => new(await DshWebRuntime.EnsureAsync(Settings, Cancellation));
     public void Dispose() => Http.Dispose();
+
+    internal Task<JsonElement> ModelCatalogAsync(CancellationToken Cancellation) => CallAsync("session/modelCatalog", new { }, Cancellation);
 
     /// <summary>
     /// 使用既有本机凭据生成限当前回环服务的一分钟认证 不写回存储
@@ -66,7 +70,7 @@ public sealed class DshDesktopClient : IDisposable
         Request.Headers.Add("Cookie", ReadCookie(Connection));
         Request.Content = new StringContent(JsonSerializer.Serialize(new { type = "client-request", rpcId = Id, method = Method, payload = new { args = Arguments } }), Encoding.UTF8, "application/json");
         using var Response = await Http.SendAsync(Request, Cancellation);
-        if (!Response.IsSuccessStatusCode) throw new IOException("DSH " + Method + " HTTP " + (int)Response.StatusCode + " 请核对 HomePath ServerUrl 和桌面版本");
+        if (!Response.IsSuccessStatusCode) throw new DshHttpException(Response.StatusCode, "DSH " + Method + " HTTP " + (int)Response.StatusCode + " 请核对 HomePath ServerUrl 和服务版本");
         using var Document = JsonDocument.Parse(await Response.Content.ReadAsStreamAsync(Cancellation));
         var Envelope = Document.RootElement;
         if (Envelope.GetProperty("type").GetString() != "server-response" || Envelope.GetProperty("rpcId").GetString() != Id) throw new InvalidDataException("DSH RPC 响应与请求不匹配 " + Method);
@@ -74,7 +78,8 @@ public sealed class DshDesktopClient : IDisposable
         if (!Result.GetProperty("ok").GetBoolean())
         {
             var Error = Result.GetProperty("error");
-            throw new IOException("DSH " + Method + " " + Error.GetProperty("code").GetString() + " " + Error.GetProperty("message").GetString());
+            string code = Error.GetProperty("code").GetString()!;
+            throw new DshRpcException(code, "DSH " + Method + " " + code + " " + Error.GetProperty("message").GetString());
         }
         return Result.GetProperty("value").Clone();
     }
@@ -135,12 +140,17 @@ public sealed class DshDesktopClient : IDisposable
     }
 
     public Task<JsonElement> RenameAsync(string Id, string Title, CancellationToken Cancellation) => CallAsync("session/rename", new { request = new { sessionId = Id, title = Title } }, Cancellation);
-    public Task<JsonElement> PromptAsync(string Id, string RequestId, string Prompt, CancellationToken Cancellation) => CallAsync("session/prompt", new { request = new { sessionId = Id, requestId = RequestId, content = new[] { new { type = "text", text = Prompt } }, mode = "queue", clientTimeZone = TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id, out string? Zone) ? Zone : TimeZoneInfo.Local.Id } }, Cancellation);
+    public Task<JsonElement> PromptAsync(string Id, string RequestId, string Prompt, CancellationToken Cancellation) =>
+        PromptAsync(Id, RequestId, [new { type = "text", text = Prompt }], Cancellation);
+
+    internal Task<JsonElement> PromptAsync(string Id, string RequestId, IReadOnlyList<object> ContentList, CancellationToken Cancellation) =>
+        CallAsync("session/prompt", new { request = new { sessionId = Id, requestId = RequestId, content = ContentList, mode = "queue", clientTimeZone = TimeZoneInfo.TryConvertWindowsIdToIanaId(TimeZoneInfo.Local.Id, out string? Zone) ? Zone : TimeZoneInfo.Local.Id } }, Cancellation);
     public Task<JsonElement> CancelAsync(string Id, CancellationToken Cancellation) => CallAsync("session/cancel", new { request = new { sessionId = Id } }, Cancellation);
 
     internal static bool HasActiveWork(JsonElement State) =>
-        State.TryGetProperty("active", out var Active) && HasPendingWork(Active) ||
         State.TryGetProperty("running", out var Running) && Running.ValueKind == JsonValueKind.True ||
+        State.TryGetProperty("active", out var Active) && (Active.ValueKind != JsonValueKind.True || Running.ValueKind != JsonValueKind.False) && HasPendingWork(Active) ||
+        State.TryGetProperty("queue", out var Queue) && HasPendingWork(Queue) ||
         State.TryGetProperty("pendingInput", out var Pending) && HasPendingWork(Pending);
 
     private static bool HasPendingWork(JsonElement Value) => Value.ValueKind switch
@@ -168,7 +178,10 @@ public sealed class DshDesktopClient : IDisposable
         if (HasActiveWork(State)) await CancelAsync(Id, Cancellation);
     }
 
-    public async Task CancelRequestAsync(string Id, string RequestId, CancellationToken Cancellation)
+    public Task CancelRequestAsync(string Id, string RequestId, CancellationToken Cancellation) =>
+        CancelRequestWithOutcomeAsync(Id, RequestId, Cancellation);
+
+    internal async Task<bool> CancelRequestWithOutcomeAsync(string Id, string RequestId, CancellationToken Cancellation)
     {
         var Projection = await CallAsync("session/projections", new { request = new { sessionId = Id } }, Cancellation);
         var Inbox = Projection.GetProperty("values").GetProperty("inbox");
@@ -177,13 +190,14 @@ public sealed class DshDesktopClient : IDisposable
                 if (Message.TryGetProperty("source", out var Source) && Source.TryGetProperty("rpcId", out var Rpc) && Rpc.GetString() == RequestId)
                 {
                     await CallAsync("session/updateQueue", new { request = new { sessionId = Id, itemId = Message.GetProperty("id").GetString(), action = new { kind = "remove" } } }, Cancellation);
-                    return;
+                    return true;
                 }
         var Page = await HistoryAsync(Id, Cancellation);
         var EventList = Page.GetProperty("records").EnumerateArray().Where(Row => Row.GetProperty("type").GetString() == "event").Select(Row => Row.GetProperty("event")).ToList();
         var LastPrompt = EventList.LastOrDefault(Event => Event.GetProperty("type").GetString() == "user/message" && Event.GetProperty("data").TryGetProperty("source", out var Source) && Source.TryGetProperty("rpcId", out _));
         if (LastPrompt.ValueKind == JsonValueKind.Undefined || !MatchesPrompt(LastPrompt, RequestId)) throw new InvalidOperationException("无法确认 DSH 当前执行属于本请求 未取消其他会话操作 请核对桌面 " + Id);
         if (ReadReply(Id, RequestId, EventList) is null) await CancelAsync(Id, Cancellation);
+        return false;
     }
 
     public async Task<JsonElement> HistoryAsync(string Id, CancellationToken Cancellation)

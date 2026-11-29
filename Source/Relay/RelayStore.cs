@@ -8,6 +8,7 @@ public sealed partial class RelayStore
     private const string StandaloneTaskPredicate = "COALESCE(json_extract(data,'$.Channel.FormationRunId'),'')=''";
     private static readonly string BlockingPredicate = "state IN (" + string.Join(",", new[] { eRelayState.Sending, eRelayState.Running, eRelayState.Returning, eRelayState.DispatchUncertain, eRelayState.ReturnUncertain, eRelayState.Recovering }.Select(State => (int)State)) + ")";
     private readonly string Root;
+    internal event Action<string>? WorkbenchSessionCreated;
     public RelayStore(string Root)
     {
         this.Root = Root;
@@ -35,6 +36,40 @@ public sealed partial class RelayStore
     public RelayTask Get(string Id) => FindTask(Id) ?? throw new InvalidOperationException("联调任务不存在 " + Id);
     public RelayTask? FindTask(string Id) => Find("id", Id);
     public RelayTask? FindRequest(string Key) => Find("request_key", Key);
+
+    internal void NotifyWorkbenchSessionCreated(string TaskId) => WorkbenchSessionCreated?.Invoke(TaskId);
+
+    internal List<RelayTask> ListWorkbenchCreatedSessions()
+    {
+        using var Database = Open();
+        using var Command = Database.CreateCommand();
+        Command.CommandText = """
+            SELECT data FROM relay_tasks
+            WHERE json_extract(data,'$.Channel.WorkerSessionCreated')=1
+            ORDER BY updated_at
+            """;
+        using var Reader = Command.ExecuteReader();
+        var TaskList = new List<RelayTask>();
+        while (Reader.Read())
+            TaskList.Add(JsonSerializer.Deserialize<RelayTask>(Reader.GetString(0)) ?? throw new InvalidDataException("联调会话记录为空"));
+        return TaskList;
+    }
+
+    internal RelayTask? FindWorkbenchCreatedSession(string InstanceId, string ThreadId)
+    {
+        using var Database = Open();
+        using var Command = Database.CreateCommand();
+        Command.CommandText = """
+            SELECT data FROM relay_tasks
+            WHERE json_extract(data,'$.Channel.WorkerInstance.Id')=$instance
+              AND json_extract(data,'$.Channel.WorkerThreadId')=$thread
+              AND json_extract(data,'$.Channel.WorkerSessionCreated')=1
+            ORDER BY updated_at DESC LIMIT 1
+            """;
+        Command.Parameters.AddWithValue("$instance", InstanceId);
+        Command.Parameters.AddWithValue("$thread", ThreadId);
+        return Command.ExecuteScalar() is string data ? JsonSerializer.Deserialize<RelayTask>(data) : null;
+    }
 
     internal List<RelayTask> FormationTasks(string RunId)
     {
@@ -175,6 +210,90 @@ public sealed partial class RelayStore
         var IdList = new List<string>();
         while (Reader.Read()) IdList.Add(Reader.GetString(0));
         return IdList;
+    }
+
+    internal List<(string TaskId, HashSet<string> PreExistingIds)> UncertainCreateReservations(string InstanceId)
+    {
+        using var Database = Open();
+        using var Command = Database.CreateCommand();
+        Command.CommandText = """
+            SELECT id, data
+            FROM relay_tasks
+            WHERE state IN ($sending,$uncertain)
+              AND json_extract(data,'$.Channel.WorkerInstance.Id')=$instance
+              AND COALESCE(json_extract(data,'$.Channel.WorkerThreadId'),'')=''
+              AND COALESCE(json_extract(data,'$.Channel.CreateTitle'),'')<>''
+            """;
+        Command.Parameters.AddWithValue("$sending", (int)eRelayState.Sending);
+        Command.Parameters.AddWithValue("$uncertain", (int)eRelayState.DispatchUncertain);
+        Command.Parameters.AddWithValue("$instance", InstanceId);
+        using var Reader = Command.ExecuteReader();
+        var ResultList = new List<(string, HashSet<string>)>();
+        while (Reader.Read())
+        {
+            var Task = JsonSerializer.Deserialize<RelayTask>(Reader.GetString(1));
+            var PreExisting = new HashSet<string>(Task?.Channel.PreExistingWorkerThreadIdList ?? [], StringComparer.Ordinal);
+            ResultList.Add((Reader.GetString(0), PreExisting));
+        }
+        return ResultList;
+    }
+
+    internal List<RelayTask> ListActiveTasks(int Limit = 64)
+    {
+        using var Database = Open();
+        using var Command = Database.CreateCommand();
+        Command.CommandText = """
+            WITH candidates AS (
+                SELECT id,data,updated_at,state IN ($sending,$running,$returning,$recovering) AS active
+                FROM relay_tasks
+                WHERE state IN ($sending,$running,$returning,$returned,$dispatchUncertain,$returnUncertain,$recovering,$pendingPull,$timedOut,$interrupted)
+            )
+            SELECT data FROM candidates
+            WHERE active OR id IN (
+                SELECT id FROM candidates WHERE NOT active ORDER BY updated_at DESC,id
+                LIMIT MAX(0,$limit-(SELECT COUNT(*) FROM candidates WHERE active)))
+            ORDER BY active DESC,updated_at DESC,id
+            """;
+        Command.Parameters.AddWithValue("$sending", (int)eRelayState.Sending);
+        Command.Parameters.AddWithValue("$running", (int)eRelayState.Running);
+        Command.Parameters.AddWithValue("$returning", (int)eRelayState.Returning);
+        Command.Parameters.AddWithValue("$returned", (int)eRelayState.Returned);
+        Command.Parameters.AddWithValue("$dispatchUncertain", (int)eRelayState.DispatchUncertain);
+        Command.Parameters.AddWithValue("$returnUncertain", (int)eRelayState.ReturnUncertain);
+        Command.Parameters.AddWithValue("$recovering", (int)eRelayState.Recovering);
+        Command.Parameters.AddWithValue("$pendingPull", (int)eRelayState.PendingPull);
+        Command.Parameters.AddWithValue("$timedOut", (int)eRelayState.TimedOut);
+        Command.Parameters.AddWithValue("$interrupted", (int)eRelayState.Interrupted);
+        Command.Parameters.AddWithValue("$limit", Limit);
+        using var Reader = Command.ExecuteReader();
+        var ResultList = new List<RelayTask>();
+        while (Reader.Read())
+        {
+            if (JsonSerializer.Deserialize<RelayTask>(Reader.GetString(0)) is { } Item)
+                ResultList.Add(Item);
+        }
+        return ResultList;
+    }
+
+    internal HashSet<string> KnownThreadIdsForInstance(string InstanceId)
+    {
+        using var Database = Open();
+        using var Command = Database.CreateCommand();
+        Command.CommandText = """
+            SELECT json_extract(data,'$.Channel.MainThreadId'), json_extract(data,'$.Channel.MainInstance.Id'),
+                   json_extract(data,'$.Channel.WorkerThreadId'), json_extract(data,'$.Channel.WorkerInstance.Id')
+            FROM relay_tasks
+            """;
+        var ResultHashList = new HashSet<string>(StringComparer.Ordinal);
+        using var Reader = Command.ExecuteReader();
+        while (Reader.Read())
+        {
+            if (!Reader.IsDBNull(1) && Reader.GetString(1) == InstanceId && !Reader.IsDBNull(0) && Reader.GetString(0).Length != 0)
+                ResultHashList.Add(Reader.GetString(0));
+            if (!Reader.IsDBNull(3) && Reader.GetString(3) == InstanceId && !Reader.IsDBNull(2) && Reader.GetString(2).Length != 0)
+                ResultHashList.Add(Reader.GetString(2));
+        }
+        return ResultHashList;
     }
 
     private RelayTask? Find(string Column, string Value)

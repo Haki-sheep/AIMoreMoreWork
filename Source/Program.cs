@@ -1,5 +1,6 @@
 using System.IO.Pipes;
 using System.Text;
+using CodexInstanceManager.Workbench;
 
 namespace CodexInstanceManager;
 
@@ -68,9 +69,7 @@ public static class Program
                 }
                 return;
             }
-            string Command = ArgumentList.Length == 2 && ArgumentList[0] == "--launch" ? ArgumentList[1] : ArgumentList.Contains("--formation") || ArgumentList.Contains("--board") || ArgumentList.Contains("--relay") ? "relay" : ArgumentList.Contains("--agents") || ArgumentList.Contains("--collaboration") ? "collaboration" : ArgumentList.Contains("--harness") || ArgumentList.Contains("--cursor") ? "harness" : ArgumentList.Contains("--library") ? "library" : "show";
-            if (ArgumentList.Contains("--apply-agent-icons")) Command = "apply-icons";
-            if (ArgumentList.Contains("--restore-agent-icons")) Command = "restore-icons";
+            string Command = ResolveDesktopCommand(ArgumentList);
             bool Background = ArgumentList.Contains("--background");
             using var Mutex = new Mutex(true, "Local\\" + PipeName, out bool Created);
             if (!Created)
@@ -101,18 +100,21 @@ public static class Program
             var AgentService = new AgentManagementService(TaskStore, Coordinator, Catalog, CliPath);
             var FormationStore = new FormationStore(Path.Combine(ManagerPaths.Root, "formation"));
             var Formation = new FormationService(FormationStore, SettingsStore.Load, AgentService, TaskStore, Catalog,
-                Notify: (Run, Prompt) => SendFormationMessageAsync(DesktopBridge, Run, Prompt, false, RecoveryCancellation),
-                Activate: (Run, Prompt, Token) => SendFormationMessageAsync(DesktopBridge, Run, Prompt, true, Token));
+                Notify: (Run, Prompt) => SendFormationMessageAsync(DesktopBridge, SettingsStore.Load, Run, Prompt, false, RecoveryCancellation),
+                Activate: (Run, Prompt, Token) => SendFormationMessageAsync(DesktopBridge, SettingsStore.Load, Run, Prompt, true, Token));
             FormationOperatorCredential.Save(Formation.IssueOperatorCredential());
-            using var Form = new MainForm(SettingsStore.Load(), false, TaskStore, Coordinator, Formation, FormationStore);
+            using var Workbench = new WorkbenchRuntime(SettingsStore.Load, TaskStore, Formations: FormationStore, Formation: Formation);
+            using var Form = new MainForm(SettingsStore.Load(), false, TaskStore, Coordinator, Formation, FormationStore, Workbench);
             _ = Form.Handle;
             using var Context = new ApplicationContext();
             Form.FormClosed += (_, _) => Context.ExitThread();
             using var Relay = new RelayHost(Coordinator, AgentService: AgentService, Formation: Formation);
             Relay.Failed += Error => { if (!Form.IsDisposed && Form.IsHandleCreated) Form.BeginInvoke(() => MessageBox.Show(Form, Error.Message, "联调服务不可用")); };
             void ScheduleFormation() => _ = Task.Run(() => ProcessFormationAsync(Formation, RecoveryCancellation), RecoveryCancellation);
+            Action<string, string> OnLeaseReleased = (_, _) => ScheduleFormation();
             Coordinator.Changed += ScheduleFormation;
             Formation.Changed += ScheduleFormation;
+            WorkbenchLeaseRegistry.LeaseReleased += OnLeaseReleased;
             Form.BeginInvoke(async () =>
             {
                 Form.StartInstanceMonitoring();
@@ -124,9 +126,24 @@ public static class Program
             Application.Run(Context);
             Coordinator.Changed -= ScheduleFormation;
             Formation.Changed -= ScheduleFormation;
+            WorkbenchLeaseRegistry.LeaseReleased -= OnLeaseReleased;
             Cancellation.Cancel();
         }
         catch (Exception Error) { LogError(Error); MessageBox.Show(Error.Message, MainForm.AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error); Environment.ExitCode = 1; }
+    }
+
+    public static string ResolveDesktopCommand(string[] ArgumentList)
+    {
+        if (ArgumentList.Contains("--restore-agent-icons")) return "restore-icons";
+        if (ArgumentList.Contains("--apply-agent-icons")) return "apply-icons";
+        if (ArgumentList is ["--launch", var Command]) return Command == "show" ? "workbench" : Command;
+        if (ArgumentList.Contains("--workbench")) return "workbench";
+        if (ArgumentList.Contains("--legacy-manager")) return "legacy-manager";
+        if (ArgumentList.Contains("--formation") || ArgumentList.Contains("--board") || ArgumentList.Contains("--relay")) return "relay";
+        if (ArgumentList.Contains("--agents") || ArgumentList.Contains("--collaboration")) return "collaboration";
+        if (ArgumentList.Contains("--harness") || ArgumentList.Contains("--cursor")) return "harness";
+        if (ArgumentList.Contains("--library")) return "library";
+        return "workbench";
     }
 
     private static async Task ProcessFormationAsync(FormationService Formation, CancellationToken Cancellation)
@@ -136,18 +153,29 @@ public static class Program
         catch (Exception Error) { LogError(Error); }
     }
 
-    private static async Task SendFormationMessageAsync(DesktopRelayBridge Bridge, FormationRun Run, string Prompt, bool Start, CancellationToken Cancellation)
+    public static async Task SendFormationMessageAsync(IRelayBridge Bridge, Func<ManagerSettings> LoadSettings, FormationRun Run, string Prompt, bool Start, CancellationToken Cancellation)
     {
         var Controller = Run.MemberList.Single(Member => Member.Role == eFormationRole.Coordinator);
-        var Profile = AgentManagementService.ResolveInstance(SettingsStore.Load(), Controller.InstanceId);
-        if (Start)
+        var Profile = AgentManagementService.ResolveInstance(LoadSettings(), Controller.InstanceId);
+        if (Start && Bridge is DesktopRelayBridge)
         {
             string CliPath = AgentCliDeployment.LoadPath();
             if (!File.Exists(CliPath)) throw new FileNotFoundException("编队启动需要同目录的 AIMoreMoreWork CLI", CliPath);
             await DesktopRelayBridge.EnsureAvailableAsync(Profile, Cancellation);
         }
         string Thinking = FormationModelOptions.ResolveEffort(Profile, Controller.Model, Controller.Effort, UseInstanceDefault: false);
-        await Bridge.SendToRunningAsync(Profile, Controller.SessionId, Prompt, Controller.Model, Thinking, Cancellation);
+        string HolderKey = (Start ? "formation-activate:" : "formation-notify:") + Run.Id + ":" + Guid.NewGuid().ToString("N");
+        if (!WorkbenchLeaseRegistry.TryAcquireExternalSend(Profile.Id, Controller.SessionId, HolderKey, out string Conflict))
+            throw new WorkbenchSessionBusyException(Profile.Id, Controller.SessionId, Conflict,
+                "编队统筹会话正被工作台占用或存在待核对写入锁 请等待工作台轮次或核对解锁后再发送编队消息 (" + Conflict + ")");
+        try
+        {
+            await Bridge.SendToRunningAsync(Profile, Controller.SessionId, Prompt, Controller.Model, Thinking, Cancellation);
+        }
+        finally
+        {
+            WorkbenchLeaseRegistry.ReleaseExternalSend(Profile.Id, Controller.SessionId, HolderKey);
+        }
     }
 
     private static async Task ListenAsync(MainForm Form, CancellationToken Cancellation)

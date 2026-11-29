@@ -65,6 +65,7 @@ public static class AgentDoctor
         {
             CheckList.Add(new("Skill 路径", false, Error.Message));
         }
+        CheckSkillFingerprint(CheckList, Settings.Library.RepositoryPath, CliPath, SkillRoot);
         try
         {
             var ToolList = await (Probe ?? DesktopRelayBridge.ProbeAsync)(Instance, Cancellation);
@@ -78,5 +79,27 @@ public static class AgentDoctor
             CheckList.Add(new("实例与桌面桥接", false, Error.Message));
         }
         return new(Instance.Id, CheckList);
+    }
+
+    private static void CheckSkillFingerprint(List<AgentHealthCheck> CheckList, string RepositoryPath, string CliPath, string SkillRoot)
+    {
+        string SourcePath = Path.Combine(Path.GetDirectoryName(ManagerPaths.Normalize(CliPath))!, SkillNames.Collaboration, "SKILL.md");
+        if (!File.Exists(SourcePath) && !string.IsNullOrWhiteSpace(RepositoryPath))
+            SourcePath = Path.Combine(ManagerPaths.Normalize(RepositoryPath), SkillNames.Collaboration, "SKILL.md");
+        string InstalledPath = Path.Combine(SkillRoot, "SKILL.md");
+        if (ManagerPaths.Same(SourcePath, InstalledPath)) return;
+        try
+        {
+            string? SourceHash = SettingsStore.FileHash(SourcePath);
+            if (SourceHash is null) return;
+            string? InstalledHash = SettingsStore.FileHash(InstalledPath);
+            bool matches = SourceHash == InstalledHash;
+            CheckList.Add(new("Skill 指纹", matches, matches ? "SKILL.md 与源一致 " + SourcePath
+                : (InstalledHash is null ? "缺少已安装的 SKILL.md" : "已安装的 SKILL.md 与源不一致") + " 请同步或重新安装 " + Path.GetDirectoryName(SourcePath) + " → " + SkillRoot));
+        }
+        catch (Exception Error) when (Error is IOException or UnauthorizedAccessException)
+        {
+            CheckList.Add(new("Skill 指纹", false, Error.Message));
+        }
     }
 }

@@ -152,9 +152,13 @@ public sealed partial class FormationService
             if (Plan.Token != Token) throw new InvalidOperationException("会话状态或关联范围已变化 请重新预览后确认");
             if (Plan.ResumeOperationId.Length != 0 && Plan.ResumeOperationId != OperationId)
                 throw new InvalidOperationException("重试须沿用 operation_id " + Plan.ResumeOperationId);
+            lock (Workbench.WorkbenchLeaseRegistry.ReservationGate)
             Store.Update(Database =>
             {
                 var Run = FormationStore.RequireRun(Database, RunId);
+                foreach (var Member in Run.MemberList) RequireWorkbenchMemberIdle(Member);
+                if (Plan.TargetList.Any(Target => Workbench.WorkbenchLeaseRegistry.IsHeldByWorkbench(Target.Conversation.InstanceId, Target.Conversation.SessionId)))
+                    throw new InvalidOperationException("工作台会话仍在执行 请等待本轮结束后操作");
                 if (ActivationDict.ContainsKey(RunId) || Run.TaskList.SelectMany(Item => Item.AttemptList).Any(Attempt =>
                     Deleting ? DispatchDict.ContainsKey(Attempt.Id) : IsReserved(Attempt)))
                     throw new InvalidOperationException("预览后编队开始了新操作 请先停止并重新预览");

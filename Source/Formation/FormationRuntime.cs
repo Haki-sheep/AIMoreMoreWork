@@ -14,7 +14,7 @@ public sealed partial class FormationService
 
     private sealed class FormationWaitException(string Message) : InvalidOperationException(Message) { }
     private sealed record FormationNotice(string Key, string Text);
-    private sealed record ActivationPlan(FormationRun Run, string Prompt);
+    private sealed record ActivationPlan(FormationRun Run, string Prompt, eFormationDeliveryState PreviousState);
 
     public event Action? Changed;
 
@@ -212,12 +212,29 @@ public sealed partial class FormationService
         });
         if (Run is null) return;
         try { await Notify(Run, Notice.Text); }
+        catch (Workbench.WorkbenchSessionBusyException Error)
+        {
+            // 发送前因租约或待核对锁拦截 明确未投递 撤回临时记录保留待发
+            RevertNotification(RunId, Notice.Key, Error.Message);
+            return;
+        }
         catch (Exception Error)
         {
             SaveNotification(RunId, Notice.Key, eFormationDeliveryState.DeliveryUnknown, Error.Message);
             return;
         }
         SaveNotification(RunId, Notice.Key, eFormationDeliveryState.Delivered, "");
+    }
+
+    private void RevertNotification(string RunId, string Key, string Detail)
+    {
+        Store.Update(Database =>
+        {
+            var Run = FormationStore.RequireRun(Database, RunId);
+            Run.NotificationList.RemoveAll(Item => Item.Id == Key && Item.State == eFormationDeliveryState.Dispatching);
+            FormationStore.AddEvent(Run, "manager", "notification_deferred", Detail.Length == 0 ? Key : Key + " " + Detail);
+            return true;
+        });
     }
 
     private void SaveNotification(string RunId, string Key, eFormationDeliveryState State, string Detail)
@@ -292,12 +309,19 @@ public sealed partial class FormationService
                     FormationStore.AddEvent(Run, "operator", "activation_retry_confirmed", Text(Arguments, "evidence"));
                 }
                 if (Controller.SessionId.Length == 0) throw new InvalidOperationException("启动须绑定真实统筹会话");
+                var ePreviousState = Run.ActivationState;
                 Database.CredentialDict[MemberKey(Run, Controller)] = FormationStore.Digest(Credential);
                 Run.ActivationState = eFormationDeliveryState.Dispatching;
                 FormationStore.AddEvent(Run, "operator", "activation_requested", RequestId);
-                return new ActivationPlan(Run, BuildActivationPrompt(Run, Credential));
+                return new ActivationPlan(Run, BuildActivationPrompt(Run, Credential), ePreviousState);
             });
             try { await Activate(Plan.Run, Plan.Prompt, Cancellation); }
+            catch (Workbench.WorkbenchSessionBusyException Error)
+            {
+                string Detail = Error.Message.Replace(Credential, "[redacted]", StringComparison.Ordinal);
+                SaveActivation(RunId, Plan.PreviousState, Detail);
+                throw;
+            }
             catch (Exception Error)
             {
                 string Detail = Error.Message.Replace(Credential, "[redacted]", StringComparison.Ordinal);

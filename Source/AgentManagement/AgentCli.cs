@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using CodexInstanceManager.Workbench;
 
 namespace CodexInstanceManager;
 
@@ -25,7 +26,7 @@ public static class AgentCli
           按持久事件读取指定请求回复 对应轮次结束才返回 completed=true 不启动模型
         start --json-file <UTF-8 JSON文件>
           必需 request_id instance title instructions acceptance workspace
-          project 可选 省略时查找实例内所有会话 新建时创建无项目会话
+          Codex 未传 project 时可用 cwd 选择本地目录 命中已登记项目则关联项目 两项均省略可新建独立会话
           instance=cursor 使用 Cursor CLI 新建必须提供 cwd 绝对目录 不使用 project
           instance=claude 使用 Claude Code CLI 和当前 Claude Desktop 网关 新建提供 cwd 可用 model 指定模型 worker_limits 全零 自动回传
           instance=dsh 使用正在运行的 DSH 桌面服务 project 选择工作区 省略时新建于默认工作区
@@ -33,23 +34,26 @@ public static class AgentCli
           DSH 沿用桌面模型 worker_limits 必须全零 管理器自动读取并回传结果 不需要操作窗口
           Cursor 可选 model cursor_cli_path 已有会话不能更换目录 CLI 或模型
           Codex 新建与复用可选 model 空值沿用会话或实例配置 模型由目标 Codex 校验
-          Codex 可选 thinking=none|minimal|low|medium|high|xhigh|max|ultra 其他执行端不接受 thinking
+          Codex 可选 thinking=none|minimal|low|medium|high|xhigh|max|ultra 其他执行端忽略 thinking 并返回 warnings
           Cursor 只执行当前任务 worker_limits 必须为零 默认全部为零
           目标 session 或 create_title 二选一
           已授权自动协作时可用 create_title 自动新建任务所需会话 无需逐次确认
           Codex 目标实例未运行时自动启动并等待桥接就绪 首次使用需完成登录并已有会话上下文
-          可选 subagent_max=3 session_max=1 cross_agent_max=1 timeout_minutes=60
+          可选 subagent_max=3 session_max=3 cross_agent_max=3 timeout_minutes=60 下级继承上级预算
           主会话 独立子执行者与联调会话默认各可用 3 个 Subagent 下级继承上级预算 重试保留原值 显式 0 禁用
           额度不要求凑满 每个 Subagent 必须有立即可执行的任务 原生 Subagent 是叶子 禁止递归创建或转派
           Session 与整棵联调树的数量和层级不限制原生 Subagent 额度 仍受宿主工具上限约束
           session_max 与 cross_agent_max 按本次请求校验 不锁定为已有任务的值 下级仍受上级预算约束
           timeout_minutes 范围 0 至 1440 分钟 0 表示无限等待
-          worker_limits 可分别指定下级三种协作上限 默认继承本层
+          worker_limits 可分别指定下级三种协作上限 Codex 默认继承本层 四种外部执行端缺省项为零
           tree_session_max=8 max_depth=3 控制整棵树的联调槽位与层数 不含初始主会话
           workspace={access:read_only|write,write_paths:[绝对路径]} 声明写入范围
+          review_mode 可选 caller_subagent|worker_self|caller_direct 缺省时写入用 caller_subagent 只读用 caller_direct
+          worker_self 仅 Codex 且 worker_limits.subagent_max 至少为 1 重试有效模式须一致
         report --json-file <UTF-8 JSON文件>
-          必需 task_id outcome(completed|needs_decision|failed) summary artifacts(绝对路径数组)
+          必需 task_id outcome(completed|needs_decision|failed) summary artifacts(绝对路径数组) 可选 review={passed,feedback}
         status --task-id <任务ID>
+          返回 review_mode 与审核回执 review
         open --instance <实例> --session-id <会话ID>  自动启动实例并打开原会话 不发送执行消息
         resume --task-id <任务ID>  主会话恢复实例退出后的原任务 不创建新会话
         cleanup --state <interrupted|blocked|finished>
@@ -58,15 +62,18 @@ public static class AgentCli
           清理未结束记录会中断其下级联调 Cursor CLI 会停止 DSH 与 Antigravity 核对归属后请求取消 Codex 模型或脚本需另行停止
         cancel --task-id <任务ID>  中断联调 Cursor CLI 及其子进程会停止 DSH 与 Antigravity 核对归属后请求取消 Codex 模型或脚本需另行停止
         accept --task-id <任务ID>
-        progress --json-file <UTF-8 JSON文件>  task_id stage(started|progress|blocked) message
+        progress --json-file <UTF-8 JSON文件>  task_id stage(started|progress|blocked) now/done/left/files 或 message
         tree --task-id <任务ID> [--offset 0]
         retry-return --task-id <任务ID> --confirmed true
         inbox [--after <上一页的 next_after>]  列出本主会话待处理回传 正文用 status --task-id 查看
         wait --task-ids <任务ID逗号列表> [--timeout-minutes 0]
           阻塞到任一任务回报 阻塞或结束后输出其状态并退出 0 表示不限时 超时输出 timed_out=true
+          ready 每项提供审核模式 审核回执与对应的处理指引
           Claude Code 主会话派发后用 Bash run_in_background 运行 退出即唤醒会话 无需轮询
         reconcile --task-id <任务ID> --session-id <已核对的会话ID> --confirmed true
         doctor [--instance <实例>]  无需会话身份 不启动模型
+        session-doctor --session <工作台席位ID|原会话ID|完整名称> [--project <工作区ID|完整名称>]
+          只读排查工作台已有工具记录和失败回执
         install --instance <实例> [--skill <Skill目录>]
           CLI 与实例管理器放在同一目录 目录迁移后重新运行 install 更新 Skill 与 MCP 路径
         compat-install --instance <实例>  安装 OpenCode Go 联调输入适配 保留模型与密钥 重新加载目标实例后生效
@@ -91,12 +98,12 @@ public static class AgentCli
           同步已配置规则与所选技能 默认 primary 和 all 含已注册 Codex 及已安装的受支持 Agent
           写入前预检所有目标 先备份同名技能和规则 保留目标独有技能 结果与备份路径写 stdout 任一失败退出 1
         formation <action>  管理编队 执行 formation help 查看用法
-        mcp --instance <实例ID> [--caller-thread <会话ID>]
-        Codex 可用 CODEX_HOME 与 CODEX_THREAD_ID 识别当前会话
+        mcp [--instance <实例ID>] [--caller-thread <会话ID>]
+        自动识别 CODEX_HOME/CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID CLAUDE_CODE_SESSION_ID 显式参数优先
         外部端使用 --caller-instance <antigravity|dsh|claude|cursor> --caller-thread <真实会话ID>
         Codex 显式调用可使用 --caller-instance <登记实例> --caller-thread <真实会话ID>
         Codex Antigravity DSH 支持主动通知 Claude 与 Cursor 用 wait 等待回传 再用 status accept
-        MCP 从宿主会话元数据或启动参数 --caller-thread 绑定会话
+        MCP 从启动参数 --caller-thread 宿主会话元数据或执行端环境变量绑定会话
         stdout 返回 JSON 失败退出码 1 详情写 stderr
         """;
 
@@ -114,6 +121,12 @@ public static class AgentCli
             }
             var Call = Parse(ArgumentList);
             if (Call.Command == "help") { await Writer.WriteLineAsync(Help); return 0; }
+            if (Call.Command == "session-doctor")
+            {
+                var Report = WorkbenchSessionDiagnostics.Read(Required(Call, "session"), Call.OptionDict.GetValueOrDefault("project"));
+                await Writer.WriteLineAsync(JsonSerializer.Serialize(Report, WorkbenchWireJson.Options));
+                return 0;
+            }
             var Settings = (LoadSettings ?? SettingsStore.Load)();
             if (Call.Command.StartsWith("dsh-", StringComparison.Ordinal))
             {
@@ -148,9 +161,12 @@ public static class AgentCli
             }
             if (Call.Command == "mcp")
             {
-                var Instance = RelaySessionIdentity.ResolveProfile(Settings, Required(Call, "instance"));
+                string? Selector = Call.OptionDict.GetValueOrDefault("caller-instance") ?? Call.OptionDict.GetValueOrDefault("instance");
+                string? BoundThreadId = Call.OptionDict.GetValueOrDefault("caller-thread");
+                if (Selector is null) Selector = ResolveCaller(Settings, null, BoundThreadId, Environment.GetEnvironmentVariable).InstanceId;
+                var Instance = RelaySessionIdentity.ResolveProfile(Settings, Selector);
                 if (!RelaySessionIdentity.IsExternal(Instance.Id)) ResponsesCompatProfile.EnsureRunning(Instance, ExecutablePath);
-                await RelayMcp.RunAsync(Instance.Id, Input, Output, Cancellation, PipeName, OutboxRoot, Call.OptionDict.GetValueOrDefault("caller-thread"));
+                await RelayMcp.RunAsync(Instance.Id, Input, Output, Cancellation, PipeName, OutboxRoot, BoundThreadId);
                 return 0;
             }
             if (Call.Command == "install")
@@ -168,28 +184,19 @@ public static class AgentCli
                     await RelayHost.RequestAsync(new(Report.InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId ? Settings.SelectedId : Report.InstanceId, "", "agent_ping", JsonSerializer.SerializeToElement(new { })), Cancellation, PipeName);
                     Report.CheckList.Add(new("管理器服务", true, "已连接"));
                 }
-                catch (Exception Failure) when (Failure is IOException or TimeoutException or OperationCanceledException)
+                catch (Exception Failure) when (Failure is IOException or TimeoutException or OperationCanceledException ||
+                    Failure is RelayRequestException { Kind: RelayRequestException.ManagerUnavailable or RelayRequestException.QueryFailed })
                 {
                     Report.CheckList.Add(new("管理器服务", false, Failure.Message));
                 }
                 await Writer.WriteLineAsync(JsonSerializer.Serialize(Report));
                 return Report.Healthy ? 0 : 1;
             }
-            string? CallerSelector = Call.OptionDict.GetValueOrDefault("caller-instance");
-            InstanceProfile Caller;
-            if (CallerSelector is not null) Caller = RelaySessionIdentity.ResolveProfile(Settings, CallerSelector);
-            else
-            {
-                string Home = ManagerPaths.CurrentCodexHome() ?? throw new InvalidOperationException("缺少 CODEX_HOME 请提供 --caller-instance 与 --caller-thread");
-                var MatchList = Settings.InstanceList.Where(Item => ManagerPaths.Same(Item.HomePath, Home)).ToList();
-                if (MatchList.Count != 1) throw new InvalidOperationException("无法唯一确定调用方实例 请提供 --caller-instance");
-                Caller = MatchList[0];
-            }
-            string ThreadId = Call.OptionDict.GetValueOrDefault("caller-thread") ?? (CallerSelector is null ? Environment.GetEnvironmentVariable("CODEX_THREAD_ID") : null)
-                ?? throw new InvalidOperationException("调用方未绑定当前会话 请提供 --caller-thread 或使用 Codex 会话环境");
+            var (CallerId, ThreadId) = ResolveCaller(Settings, Call.OptionDict.GetValueOrDefault("caller-instance"),
+                Call.OptionDict.GetValueOrDefault("caller-thread"), Environment.GetEnvironmentVariable);
             if (Call.Command == "wait")
             {
-                await Writer.WriteLineAsync(JsonSerializer.Serialize(await WaitAsync(Call, Caller.Id, ThreadId, PipeName, Cancellation)));
+                await Writer.WriteLineAsync(JsonSerializer.Serialize(await WaitAsync(Call, CallerId, ThreadId, PipeName, Cancellation)));
                 return 0;
             }
             string Command = Call.Command switch
@@ -199,7 +206,7 @@ public static class AgentCli
                 "progress" => "relay_progress", "tree" => "agent_tree", "retry-return" => "agent_retry_return", "reconcile" => "agent_reconcile", "open" => "agent_open", "resume" => "agent_resume", "cleanup" => "agent_cleanup",
                 _ => throw new InvalidOperationException("未知命令 " + Call.Command)
             };
-            var Request = new RelayRequest(Caller.Id, ThreadId, Command, Call.Arguments);
+            var Request = new RelayRequest(CallerId, ThreadId, Command, Call.Arguments);
             var Result = Command == "relay_report" ? await RelayOutbox.DeliverAsync(Request, Cancellation, PipeName, OutboxRoot) : await RelayHost.RequestAsync(Request, Cancellation, PipeName);
             await Writer.WriteLineAsync(Result.GetRawText());
             return 0;
@@ -217,6 +224,50 @@ public static class AgentCli
     }
     #endregion
 
+    #region Caller identity
+    internal static RelaySessionIdentity ResolveCaller(ManagerSettings Settings, string? CallerSelector, string? ThreadId,
+        Func<string, string?> ReadEnvironment)
+    {
+        if (CallerSelector is null)
+        {
+            var ExternalList = new[] { AntigravityRelayRunner.InstanceId, ClaudeRelayRunner.InstanceId }
+                .Where(InstanceId => ReadEnvironmentThread(InstanceId, ReadEnvironment) is not null).ToList();
+            if (ExternalList.Count > 1) throw new InvalidOperationException("检测到多个调用端会话环境 请提供 --caller-instance");
+            CallerSelector = ExternalList.SingleOrDefault();
+        }
+
+        InstanceProfile Caller;
+        string? CodexHome = ReadEnvironment("CODEX_HOME");
+        if (string.IsNullOrWhiteSpace(CodexHome))
+            CodexHome = ReadEnvironmentThread("", ReadEnvironment) is null ? null : ManagerPaths.DefaultHome;
+        if (CallerSelector is not null) Caller = RelaySessionIdentity.ResolveProfile(Settings, CallerSelector);
+        else
+        {
+            if (string.IsNullOrWhiteSpace(CodexHome)) throw new InvalidOperationException("无法识别调用端 请提供 --caller-instance 与 --caller-thread");
+            var MatchList = Settings.InstanceList.Where(Item => ManagerPaths.Same(Item.HomePath, CodexHome)).ToList();
+            if (MatchList.Count != 1) throw new InvalidOperationException("无法唯一确定调用方实例 请提供 --caller-instance");
+            Caller = MatchList[0];
+        }
+
+        if (ThreadId is null && (RelaySessionIdentity.IsExternal(Caller.Id) || CodexHome is not null && ManagerPaths.Same(Caller.HomePath, CodexHome)))
+            ThreadId = ReadEnvironmentThread(Caller.Id, ReadEnvironment);
+        return new(Caller.Id, ThreadId ?? throw new InvalidOperationException("调用方未绑定当前会话 请提供 --caller-thread 或使用当前会话环境"));
+    }
+
+    internal static string? ReadEnvironmentThread(string InstanceId, Func<string, string?> ReadEnvironment)
+    {
+        string? Name = InstanceId switch
+        {
+            AntigravityRelayRunner.InstanceId => "ANTIGRAVITY_CONVERSATION_ID",
+            ClaudeRelayRunner.InstanceId => "CLAUDE_CODE_SESSION_ID",
+            DshRelayRunner.InstanceId or CursorRelayRunner.InstanceId => null,
+            _ => "CODEX_THREAD_ID"
+        };
+        string? ThreadId = Name is null ? null : ReadEnvironment(Name);
+        return string.IsNullOrWhiteSpace(ThreadId) ? null : ThreadId;
+    }
+    #endregion
+
     #region Waiting
     private static readonly TimeSpan WaitPollInterval = TimeSpan.FromSeconds(3);
 
@@ -230,8 +281,12 @@ public static class AgentCli
         if (TaskIdList.Count == 0 || TaskIdList.Count > RelayLimits.PageSize) throw new InvalidOperationException("task-ids 须包含 1 至 " + RelayLimits.PageSize + " 个任务 ID");
         int timeoutMinutes = Call.OptionDict.TryGetValue("timeout-minutes", out string? TimeoutText) ? int.Parse(TimeoutText) : 0;
         if (timeoutMinutes is < 0 or > 1440) throw new InvalidOperationException("timeout-minutes 范围 0 至 1440");
-        var ActiveStateHashList = new HashSet<string> { RelayLimits.StateText(eRelayState.Sending), RelayLimits.StateText(eRelayState.Running), RelayLimits.StateText(eRelayState.Recovering), RelayLimits.StateText(eRelayState.Returning) };
         DateTimeOffset? Deadline = timeoutMinutes == 0 ? null : DateTimeOffset.UtcNow.AddMinutes(timeoutMinutes);
+        var AcceptableStateHashList = new HashSet<string>
+        {
+            RelayLimits.StateText(eRelayState.Returning), RelayLimits.StateText(eRelayState.Returned),
+            RelayLimits.StateText(eRelayState.ReturnUncertain), RelayLimits.StateText(eRelayState.PendingPull)
+        };
         while (true)
         {
             var ReadyList = new List<object>();
@@ -239,19 +294,36 @@ public static class AgentCli
             foreach (string TaskId in TaskIdList)
             {
                 var Record = await RelayHost.RequestAsync(new(CallerId, ThreadId, "agent_task", JsonSerializer.SerializeToElement(new { task_id = TaskId })), Cancellation, PipeName);
-                string State = Record.GetProperty("state").GetString()!;
-                if (ActiveStateHashList.Contains(State) && Record.GetProperty("progress_stage").GetString() != "blocked") { WaitingList.Add(TaskId); continue; }
+                if (!IsWaitReady(Record)) { WaitingList.Add(TaskId); continue; }
+                string state = Record.GetProperty("state").GetString()!;
+                string? outcome = Record.GetProperty("outcome").GetString();
+                string reviewMode = Record.TryGetProperty("review_mode", out var Mode) ? Mode.GetString()!
+                    : RelayReviewPolicy.Resolve(null, Record.GetProperty("workspace").GetProperty("access").GetString());
+                JsonElement? Review = Record.TryGetProperty("review", out var Value) ? Value : null;
+                bool passed = Review is JsonElement Verdict && Verdict.ValueKind == JsonValueKind.Object && Verdict.GetProperty("passed").GetBoolean();
+                string instruction = "用 status 读取完整结果";
+                if (outcome == "completed" && AcceptableStateHashList.Contains(state))
+                    instruction += " " + RelayReviewPolicy.Instruction(reviewMode, passed);
                 ReadyList.Add(new
                 {
-                    task_id = TaskId, title = Record.GetProperty("title").GetString(), state = State, display_state = Record.GetProperty("display_state").GetString(),
-                    outcome = Record.GetProperty("outcome").GetString(), summary = RelayLimits.Excerpt(Record.GetProperty("summary").GetString()!, 640),
-                    artifact_count = Record.GetProperty("artifacts").GetArrayLength(), progress = Record.GetProperty("progress").GetString()
+                    task_id = TaskId, title = Record.GetProperty("title").GetString(), state, display_state = Record.GetProperty("display_state").GetString(),
+                    outcome, summary = RelayLimits.Excerpt(Record.GetProperty("summary").GetString()!, 640),
+                    artifact_count = Record.GetProperty("artifacts").GetArrayLength(), progress = Record.GetProperty("progress").GetString(),
+                    review_mode = reviewMode, review = Review, instruction
                 });
             }
-            if (ReadyList.Count != 0) return new { timed_out = false, ready = ReadyList, waiting = WaitingList, instruction = "用 status 读取完整结果 核对通过后 accept 仍在 waiting 的任务重新运行 wait" };
+            if (ReadyList.Count != 0) return new { timed_out = false, ready = ReadyList, waiting = WaitingList, instruction = "按 ready 各项的指引处理 仍在 waiting 的任务可重新运行 wait" };
             if (Deadline is { } Limit && DateTimeOffset.UtcNow >= Limit) return new { timed_out = true, ready = ReadyList, waiting = WaitingList, instruction = "任务仍在执行 需要继续等待时重新运行 wait" };
             await Task.Delay(WaitPollInterval, Cancellation);
         }
+    }
+
+    internal static bool IsWaitReady(JsonElement Record)
+    {
+        if (!string.IsNullOrEmpty(Record.GetProperty("outcome").GetString()) || Record.GetProperty("progress_stage").GetString() == "blocked") return true;
+        string? State = Record.GetProperty("state").GetString();
+        return State != RelayLimits.StateText(eRelayState.Sending) && State != RelayLimits.StateText(eRelayState.Running) &&
+            State != RelayLimits.StateText(eRelayState.Recovering);
     }
     #endregion
 
@@ -273,6 +345,7 @@ public static class AgentCli
             "dsh-reply" => new[] { "session-id", "request-id" },
             "progress" => new[] { "json-file" },
             "doctor" => new[] { "instance" },
+            "session-doctor" => new[] { "session", "project" },
             "tree" => new[] { "task-id", "offset" },
             "inbox" => new[] { "after" },
             "wait" => new[] { "task-ids", "timeout-minutes" },
@@ -313,9 +386,9 @@ public static class AgentCli
             string[] PropertyList = Command switch
             {
                 "dsh-send" => new[] { "session_id", "request_id", "message" },
-                "start" => new[] { "request_id", "instance", "project", "session", "create_title", "title", "instructions", "acceptance", "session_max", "subagent_max", "cross_agent_max", "worker_limits", "timeout_minutes", "tree_session_max", "max_depth", "workspace", "cwd", "model", "thinking", "cursor_cli_path" },
-                "progress" => new[] { "task_id", "stage", "message" },
-                _ => new[] { "task_id", "outcome", "summary", "artifacts" }
+                "start" => new[] { "request_id", "instance", "project", "session", "create_title", "title", "instructions", "acceptance", "session_max", "subagent_max", "cross_agent_max", "worker_limits", "timeout_minutes", "tree_session_max", "max_depth", "workspace", "cwd", "model", "thinking", "cursor_cli_path", "review_mode" },
+                "progress" => new[] { "task_id", "stage", "message", "now", "done", "left", "files" },
+                _ => new[] { "task_id", "outcome", "summary", "artifacts", "review" }
             };
             var NameHashList = new HashSet<string>();
             foreach (var Property in Document.RootElement.EnumerateObject())

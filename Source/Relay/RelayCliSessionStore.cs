@@ -21,6 +21,8 @@ public sealed class RelayCliSessionStore
     {
         if (Offset < 0) throw new ArgumentOutOfRangeException(nameof(Offset));
         if (!Directory.Exists(Root)) return new();
+        if (Selector is not null && Guid.TryParseExact(Selector, "D", out _) && Find(Selector) is { } Exact)
+            return Offset == 0 ? [Exact] : [];
         return Directory.EnumerateFiles(Root, "*.json").Select(Read)
             .Where(Item => Selector is null || Item.Id == Selector || Item.Title == Selector).OrderBy(Item => Item.Id).Skip(Offset).Take(RelayLimits.PageSize).ToList();
     }

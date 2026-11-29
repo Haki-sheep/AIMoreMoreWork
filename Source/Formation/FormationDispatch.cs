@@ -219,7 +219,7 @@ public sealed partial class FormationService
         var Target = Plan.Target;
         var Work = DispatchInstructions(Plan);
         string acceptance = Attempt.Kind == eFormationAttemptKind.Review
-            ? Work.Acceptance + " 使用 Relay 的 completed 回报，JSON 对象放入 summary 字符串。"
+            ? "按任务验收独立审核。用 completed 回报，review 对象填写 passed 布尔值和 feedback 字符串，拒绝时给出具体反馈。"
             : Work.Acceptance;
         var RequestDict = new Dictionary<string, object>
         {
@@ -299,6 +299,8 @@ public sealed partial class FormationService
             }
             else if (Attempt.Kind == eFormationAttemptKind.Execute)
                 Submit(Run, TaskItem, Attempt, Attempt.Id, Saved.Result, CaptureArtifacts(Saved.ArtifactList), "relay");
+            else if (Saved.Review is { } ReviewReport)
+                Review(Run, TaskItem, Attempt, Attempt.SubmissionId, ReviewReport.Passed, ReviewReport.Feedback, "relay");
             else
             {
                 using var Report = JsonDocument.Parse(Saved.Result);

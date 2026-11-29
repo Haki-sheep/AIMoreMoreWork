@@ -64,19 +64,22 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
     /// <summary> 悬停中的导航项序号 </summary>
     private int HoverIndex = -1;
     /// <summary> 侧栏品牌图 由本控件释放 </summary>
-    private readonly Bitmap BrandImage;
+    private Bitmap BrandImage;
     /// <summary> 应用全局背景 由导航壳释放 </summary>
     private readonly Bitmap BackgroundArtwork = AppArtwork.CreateBackground();
     /// <summary> 按窗口尺寸和主题缓存的全局背景 </summary>
     private Bitmap? BackgroundCache;
+    /// <summary> 侧栏底部工作台入口 </summary>
+    private readonly StudioButton WorkbenchButton = new() { Text = "打开工作台", Kind = eButtonKind.Primary, AutoSize = false };
     /// <summary> 侧栏底部日夜切换 </summary>
     private readonly StudioButton ThemeToggle = new() { Name = AppTheme.ToggleButtonName, AutoSize = false };
     public AppTheme Theme { get; set; } = new(false);
     public bool ShowBrand { get; set; } = true;
-    public string BrandTitle { get; set; } = "AIMoreMoreWork";
+    public string BrandTitle { get; set; } = MainForm.AppTitle;
     public string BrandCaption { get; set; } = "多 Agent 工作台";
     public event EventHandler? SelectedIndexChanged;
     public event EventHandler? ThemeToggleRequested;
+    public event EventHandler? WorkbenchRequested;
     public NavigationPage? SelectedTab
     {
         get => Current;
@@ -116,8 +119,18 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
         ResizeRedraw = true;
         TabPages = new PageCollection(this);
         using (var Icon = AppArtwork.CreateIcon(64)) BrandImage = Icon.ToBitmap();
+        WorkbenchButton.Click += (_, _) => WorkbenchRequested?.Invoke(this, EventArgs.Empty);
         ThemeToggle.Click += (_, _) => ThemeToggleRequested?.Invoke(this, EventArgs.Empty);
+        Controls.Add(WorkbenchButton);
         Controls.Add(ThemeToggle);
+    }
+
+    internal void SetBrandIcon(Icon BrandIcon)
+    {
+        var Image = BrandIcon.ToBitmap();
+        BrandImage.Dispose();
+        BrandImage = Image;
+        Invalidate(new Rectangle(0, 0, SidebarWidth, Height));
     }
 
     private float DpiScale => DeviceDpi / 96f;
@@ -170,7 +183,12 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
         foreach (var Page in TabPages) Page.Bounds = new Rectangle(SidebarWidth, 0, Math.Max(0, ClientSize.Width - SidebarWidth), ClientSize.Height);
         float Scale = DpiScale;
         int ToggleHeight = (int)(38 * Scale);
-        ThemeToggle.Bounds = new Rectangle((int)(16 * Scale), ClientSize.Height - ToggleHeight - (int)(20 * Scale), SidebarWidth - (int)(32 * Scale), ToggleHeight);
+        int BottomMargin = (int)(20 * Scale);
+        int ButtonGap = (int)(10 * Scale);
+        int ButtonX = (int)(16 * Scale);
+        int ButtonWidth = SidebarWidth - (int)(32 * Scale);
+        ThemeToggle.Bounds = new Rectangle(ButtonX, ClientSize.Height - ToggleHeight - BottomMargin, ButtonWidth, ToggleHeight);
+        WorkbenchButton.Bounds = new Rectangle(ButtonX, ThemeToggle.Top - ToggleHeight - ButtonGap, ButtonWidth, ToggleHeight);
     }
 
     protected override void OnPaint(PaintEventArgs Event)
@@ -188,13 +206,7 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
         {
             int IconSize = (int)(38 * Scale);
             var IconBounds = new Rectangle((int)(18 * Scale), (int)(22 * Scale), IconSize, IconSize);
-            using (var Clip = StudioGeometry.Rounded(IconBounds, 10 * Scale))
-            {
-                var State = Canvas.Save();
-                Canvas.SetClip(Clip, CombineMode.Intersect);
-                Canvas.DrawImage(BrandImage, IconBounds);
-                Canvas.Restore(State);
-            }
+            Canvas.DrawImage(BrandImage, IconBounds);
             int TextLeft = IconBounds.Right + (int)(10 * Scale);
             TextRenderer.DrawText(Canvas, BrandTitle, StudioFonts.Strong, new Rectangle(TextLeft, (int)(22 * Scale), SidebarWidth - TextLeft - (int)(8 * Scale), (int)(20 * Scale)), Colors.Text, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);
             TextRenderer.DrawText(Canvas, BrandCaption, StudioFonts.Small, new Rectangle(TextLeft, (int)(43 * Scale), SidebarWidth - TextLeft - (int)(8 * Scale), (int)(18 * Scale)), Colors.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.PreserveGraphicsClipping | TextFormatFlags.PreserveGraphicsTranslateTransform);

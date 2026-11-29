@@ -16,6 +16,10 @@ public interface IAgentCatalog
         => Model.Length == 0 && Thinking.Length == 0
             ? CreateAsync(Instance, Project, Title, Prompt, Cancellation)
             : throw new NotSupportedException("当前会话目录不支持指定 Codex 模型或推理档位");
+    Task<RelayThread> CreateAsync(InstanceProfile Instance, AgentProject? Project, string Cwd, string Title, string Prompt, string Model, string Thinking, CancellationToken Cancellation)
+        => Project is not null || Cwd.Length == 0
+            ? CreateAsync(Instance, Project, Title, Prompt, Model, Thinking, Cancellation)
+            : throw new NotSupportedException("当前会话目录不支持指定独立 Codex 会话的 cwd");
 }
 
 public sealed class AgentCatalog : IAgentCatalog
@@ -54,7 +58,7 @@ public sealed class AgentCatalog : IAgentCatalog
         Database.CreateFunction("manager_path", (string Value) => NormalizePath(Value));
         using var Command = Database.CreateCommand();
         string ProjectFilter = Project is null ? "" : " AND (project_id IN ($project,$mappedProject) OR (project_id IS NULL AND CASE WHEN cwd<>'' THEN manager_path(cwd) END=$path))";
-        Command.CommandText = "SELECT id,COALESCE(NULLIF(name,''),title),COALESCE(project_id,''),cwd FROM threads WHERE archived=0" + ProjectFilter + " AND ($selector IS NULL OR id=$selector OR COALESCE(NULLIF(name,''),title)=$selector) ORDER BY updated_at DESC,id LIMIT $limit OFFSET $offset";
+        Command.CommandText = "SELECT id,COALESCE(NULLIF(name,''),title),COALESCE(project_id,''),cwd FROM threads WHERE archived=0" + ProjectFilter + " AND ($selector IS NULL OR id=$selector OR COALESCE(NULLIF(name,''),title)=$selector) ORDER BY CASE WHEN id=$selector THEN 0 ELSE 1 END,updated_at DESC,id LIMIT $limit OFFSET $offset";
         if (Project is not null)
         {
             Command.Parameters.AddWithValue("$project", Project.Id);
@@ -128,6 +132,28 @@ public sealed class AgentCatalog : IAgentCatalog
         var Data = await Desktop.CallAsync(Instance, LatestThread(Instance), "create_thread", Arguments, Cancellation);
         if (!Data.TryGetProperty("threadId", out var Id)) throw new IOException("桌面未返回就绪会话 ID 请人工核对创建结果 不得重复创建 " + Data.GetRawText());
         return new(Id.GetString()!, Title, "active");
+    }
+
+    public async Task<RelayThread> CreateAsync(InstanceProfile Instance, AgentProject? Project, string Cwd, string Title, string Prompt,
+        string Model, string Thinking, CancellationToken Cancellation)
+    {
+        if (Project is not null || Cwd.Length == 0)
+            return await CreateAsync(Instance, Project, Title, Prompt, Model, Thinking, Cancellation);
+        await Desktop.EnsureAvailableAsync(Instance, Cancellation);
+        using var Provider = new Workbench.CodexWorkbenchProvider();
+        var Session = await Provider.MaterializeSessionAsync(new ManagerSettings { InstanceList = [Instance] }, Instance.Id,
+            Title, Cwd, Model, Thinking, Cancellation) ?? throw new IOException("Codex 未返回新会话 ID");
+        if (Session.Cwd.Length == 0 || NormalizePath(Session.Cwd) != NormalizePath(Cwd))
+            throw new IOException("Codex 已创建会话 " + Session.ExternalSessionId + " 但工作目录与 cwd 不一致 请核对原会话 禁止重复创建");
+        var Arguments = new Dictionary<string, object> { ["threadId"] = Session.ExternalSessionId, ["hostId"] = "local", ["prompt"] = Prompt };
+        if (Model.Length != 0) Arguments["model"] = Model;
+        if (Thinking.Length != 0) Arguments["thinking"] = Thinking;
+        try { await Desktop.CallAsync(Instance, Session.ExternalSessionId, "send_message_to_thread", Arguments, Cancellation); }
+        catch (Exception Error) when (Error is IOException or InvalidOperationException or TimeoutException or OperationCanceledException or JsonException)
+        {
+            throw new IOException("Codex 已创建会话 " + Session.ExternalSessionId + " 首次消息待核对 禁止重复创建 原因 " + Error.Message, Error);
+        }
+        return new(Session.ExternalSessionId, Session.Title, "active");
     }
 
     public static string NormalizePath(string Value)

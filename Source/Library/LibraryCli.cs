@@ -40,11 +40,11 @@ public static class LibraryCli
             case "library-scan-rules":
                 return GlobalRules.Scan(Settings).Select(Item => new { Item.Agent, path = Item.PathValue, Item.Available, Item.Format, Item.Note, exists = File.Exists(Item.PathValue) }).ToList();
             case "library-scan-skills":
-                return SkillDistribution.Scan();
+                return SkillDistribution.Scan(DshHome: Settings.Dsh.HomePath);
             case "library-preview-agent-skills":
             {
                 string Agent = Required("agent");
-                var TargetList = SkillDistribution.Scan();
+                var TargetList = SkillDistribution.Scan(DshHome: Settings.Dsh.HomePath);
                 var Target = TargetList.SingleOrDefault(Item => Item.Agent == Agent) ?? throw new InvalidOperationException("未知 Skill 目标 " + Agent + " 可用目标 " + string.Join(" ", TargetList.Select(Item => Item.Agent)));
                 var Plan = SkillDistribution.Preview(SourceSkills(), Target, Settings.Library.ExcludedNameList);
                 Save(Required("plan-file"), new("distribution", null, null, Distribution: Plan));
@@ -86,7 +86,7 @@ public static class LibraryCli
                 var Plan = JsonSerializer.Deserialize<LibraryCliPlan>(File.ReadAllText(PathValue)) ?? throw new InvalidDataException("预览计划为空");
                 if (Plan.Kind == "distribution" && Plan.Distribution is { } Distribution && Plan.Skills is null && Plan.Rules is null && Plan.ImportPackage is null)
                 {
-                    var Target = SkillDistribution.Scan().SingleOrDefault(Item => Item.Agent == Distribution.Target.Agent && ManagerPaths.Same(Item.PathValue, Distribution.Target.PathValue)) ?? throw new IOException("目标不在当前 Skill 扫描结果中");
+                    var Target = SkillDistribution.Scan(DshHome: Settings.Dsh.HomePath).SingleOrDefault(Item => Item.Agent == Distribution.Target.Agent && ManagerPaths.Same(Item.PathValue, Distribution.Target.PathValue)) ?? throw new IOException("目标不在当前 Skill 扫描结果中");
                     if (!ManagerPaths.Same(Distribution.SourceRoot, PrimarySkills()) && !ManagerPaths.Same(Distribution.SourceRoot, Settings.Library.SkillSource)) throw new IOException("Skill 分发源不是主实例或维护源库");
                     var Current = SkillDistribution.Preview(Distribution.SourceRoot, Target, Settings.Library.ExcludedNameList);
                     if (JsonSerializer.Serialize(Current) != JsonSerializer.Serialize(Distribution)) throw new IOException("分发预览计划或 Skill 已变化 请重新预览");

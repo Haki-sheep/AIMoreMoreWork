@@ -8,6 +8,8 @@ internal sealed class AgentTaskbarButton : Form
 {
     private const int ActivateApplicationMessage = 0x001c;
     private const int MinimizeWindow = 6;
+    private const uint ThumbnailDestination = 0x1;
+    private const uint ThumbnailVisible = 0x8;
     private static readonly uint ButtonCreatedMessage = RegisterWindowMessage("TaskbarButtonCreated");
     private static readonly uint TaskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
     private static readonly Guid TaskbarClassId = new("56FDF344-FD6D-11D0-958A-006097C9A090");
@@ -15,11 +17,12 @@ internal sealed class AgentTaskbarButton : Form
     private readonly EventWaitHandle Ready;
     private readonly IntPtr Target;
     private readonly object ShellObject;
-    private readonly ITaskbarList3 Taskbar;
-    private bool Registered;
+    private readonly ITaskbarList Taskbar;
+    private IntPtr Thumbnail;
     private bool RemovedOriginal;
     private bool Ending;
 
+    #region 生命周期
     private AgentTaskbarButton(AgentTaskbarRequest Request, EventWaitHandle Ready, Icon Image)
     {
         this.Request = Request;
@@ -34,7 +37,7 @@ internal sealed class AgentTaskbarButton : Form
         ShellObject = Activator.CreateInstance(Type.GetTypeFromCLSID(TaskbarClassId, true)!)!;
         try
         {
-            Taskbar = (ITaskbarList3)ShellObject;
+            Taskbar = (ITaskbarList)ShellObject;
             Marshal.ThrowExceptionForHR(Taskbar.HrInit());
         }
         catch
@@ -94,12 +97,14 @@ internal sealed class AgentTaskbarButton : Form
         Ending = true;
         Close();
     }
+    #endregion
 
+    #region 任务栏交互
     protected override void WndProc(ref Message Message)
     {
-        if (Message.Msg == TaskbarCreatedMessage) { Registered = false; RemovedOriginal = false; }
-        if (Message.Msg == ButtonCreatedMessage && !Registered && !Ending) BeginInvoke(Attach);
-        if (Message.Msg == ActivateApplicationMessage && Message.WParam != IntPtr.Zero && Registered && !Ending)
+        if (Message.Msg == TaskbarCreatedMessage) RemovedOriginal = false;
+        if (Message.Msg == ButtonCreatedMessage && !RemovedOriginal && !Ending) BeginInvoke(Attach);
+        if (Message.Msg == ActivateApplicationMessage && Message.WParam != IntPtr.Zero && RemovedOriginal && !Ending)
         {
             uint TargetThread = GetWindowThreadProcessId(Target, out uint ProcessId);
             if (ProcessId == Request.ProcessId)
@@ -113,7 +118,7 @@ internal sealed class AgentTaskbarButton : Form
 
     private void FollowActivation(bool FromMinimizedTarget)
     {
-        if (Ending || !Registered || GetForegroundWindow() != Handle || !IsTargetCurrent()) return;
+        if (Ending || !RemovedOriginal || GetForegroundWindow() != Handle || !IsTargetCurrent()) return;
         if (FromMinimizedTarget)
         {
             // 原窗口让出焦点时把代理也缩进任务栏 避免下次点击落在已经激活的代理上
@@ -126,16 +131,24 @@ internal sealed class AgentTaskbarButton : Form
 
     private void Attach()
     {
-        if (Registered || Ending) return;
+        if (RemovedOriginal || Ending) return;
         if (!IsTargetCurrent() || !InstanceWindowService.IsVisible(Target)) { End(); return; }
         try
         {
-            Marshal.ThrowExceptionForHR(Taskbar.DeleteTab(Target));
+            if (Thumbnail == IntPtr.Zero)
+            {
+                // DWM 将原窗口画进代理窗口的任务栏预览
+                CheckResult(DwmRegisterThumbnail(Handle, Target, out Thumbnail), nameof(DwmRegisterThumbnail));
+                var Properties = new ThumbnailProperties
+                {
+                    Flags = ThumbnailDestination | ThumbnailVisible,
+                    Destination = new NativeRect(0, 0, ClientSize.Width, ClientSize.Height),
+                    Visible = true
+                };
+                CheckResult(DwmUpdateThumbnailProperties(Thumbnail, in Properties), nameof(DwmUpdateThumbnailProperties));
+            }
+            CheckResult(Taskbar.DeleteTab(Target), nameof(Taskbar.DeleteTab));
             RemovedOriginal = true;
-            // 缩略图继续使用真实窗口 保留原应用的预览和切换行为
-            Marshal.ThrowExceptionForHR(Taskbar.RegisterTab(Target, Handle));
-            Registered = true;
-            Marshal.ThrowExceptionForHR(Taskbar.SetTabOrder(Target, IntPtr.Zero));
             Ready.Set();
         }
         catch (Exception Error)
@@ -143,6 +156,11 @@ internal sealed class AgentTaskbarButton : Form
             Program.LogError(Error);
             End();
         }
+    }
+
+    private void CheckResult(int Result, string Operation)
+    {
+        if (Result < 0) throw new COMException($"{Request.Title} 任务栏操作 {Operation} 失败", Result);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs Event)
@@ -159,11 +177,14 @@ internal sealed class AgentTaskbarButton : Form
     {
         try
         {
-            if (Registered) Taskbar.UnregisterTab(Target);
             if (RemovedOriginal && IsTargetCurrent() && InstanceWindowService.IsVisible(Target))
-                Marshal.ThrowExceptionForHR(Taskbar.AddTab(Target));
+                CheckResult(Taskbar.AddTab(Target), nameof(Taskbar.AddTab));
         }
-        finally { base.OnFormClosed(Event); }
+        finally
+        {
+            if (Thumbnail != IntPtr.Zero) DwmUnregisterThumbnail(Thumbnail);
+            base.OnFormClosed(Event);
+        }
     }
 
     protected override void Dispose(bool Disposing)
@@ -171,23 +192,38 @@ internal sealed class AgentTaskbarButton : Form
         if (Disposing && !IsDisposed && ShellObject is not null) Marshal.FinalReleaseComObject(ShellObject);
         base.Dispose(Disposing);
     }
+    #endregion
 
-    [ComImport, Guid("EA1AFB91-9E28-4B86-90E9-9E9F8A5EEFAF"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ITaskbarList3
+    #region Windows 接口
+    [ComImport, Guid("56FDF342-FD6D-11D0-958A-006097C9A090"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ITaskbarList
     {
         [PreserveSig] int HrInit();
         [PreserveSig] int AddTab(IntPtr Window);
         [PreserveSig] int DeleteTab(IntPtr Window);
         [PreserveSig] int ActivateTab(IntPtr Window);
         [PreserveSig] int SetActiveAlt(IntPtr Window);
-        [PreserveSig] int MarkFullscreenWindow(IntPtr Window, int Fullscreen);
-        [PreserveSig] int SetProgressValue(IntPtr Window, ulong Completed, ulong Total);
-        [PreserveSig] int SetProgressState(IntPtr Window, uint Flags);
-        [PreserveSig] int RegisterTab(IntPtr Tab, IntPtr Group);
-        [PreserveSig] int UnregisterTab(IntPtr Tab);
-        [PreserveSig] int SetTabOrder(IntPtr Tab, IntPtr Before);
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct NativeRect(int Left, int Top, int Right, int Bottom);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ThumbnailProperties
+    {
+        public uint Flags;
+        public NativeRect Destination;
+        public NativeRect Source;
+        public byte Opacity;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool Visible;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool SourceClientAreaOnly;
+    }
+
+    [DllImport("dwmapi.dll")] private static extern int DwmRegisterThumbnail(IntPtr Destination, IntPtr Source, out IntPtr Thumbnail);
+    [DllImport("dwmapi.dll")] private static extern int DwmUpdateThumbnailProperties(IntPtr Thumbnail, in ThumbnailProperties Properties);
+    [DllImport("dwmapi.dll")] private static extern int DwmUnregisterThumbnail(IntPtr Thumbnail);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] private static extern int SetCurrentProcessExplicitAppUserModelID(string AppId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string Name);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr Window, out uint ProcessId);
@@ -195,4 +231,5 @@ internal sealed class AgentTaskbarButton : Form
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr Window);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr Window, int Command);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool PostMessage(IntPtr Window, uint Message, IntPtr WParam, IntPtr LParam);
+    #endregion
 }

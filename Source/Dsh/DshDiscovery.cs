@@ -13,6 +13,10 @@ public sealed class DshSettings
 
 public sealed record DshConnection(string HomePath, Uri Origin);
 public sealed record DshHost(int ProcessId, string HomePath);
+internal sealed class DshOfflineException(string homePath) : InvalidOperationException("DSH 本机服务尚未启动 数据目录 " + homePath)
+{
+    public string HomePath { get; } = homePath;
+}
 
 public static class DshDiscovery
 {
@@ -24,8 +28,9 @@ public static class DshDiscovery
         var HostList = RequestedHome is not null && RequestedUrl is not null ? new List<DshHost>() : Hosts();
         string Home = ResolveHome(RequestedHome, HostList);
         if (RequestedUrl is not null) return new(Home, ValidateOrigin(RequestedUrl));
+        if (DshWebRuntime.Find(Home) is { } Managed) return Managed;
         var HostHashList = HostList.Where(Host => ManagerPaths.Same(Host.HomePath, Home)).Select(Host => Host.ProcessId).ToHashSet();
-        if (HostHashList.Count == 0) throw new InvalidOperationException("没有找到匹配数据目录的 DSH 桌面后台进程 请打开 DeepSeek Harness 后重试 数据目录 " + Home);
+        if (HostHashList.Count == 0) throw new DshOfflineException(Home);
         var PortList = ListeningPorts(HostHashList).Distinct().ToList();
         if (PortList.Count != 1) throw new InvalidOperationException(PortList.Count == 0
             ? "已找到 DSH 桌面后台进程 但尚无本机回环监听 请等待桌面就绪后重试 数据目录 " + Home
@@ -81,7 +86,7 @@ public static class DshDiscovery
     #endregion
 
     #region Native
-    private static List<int> ListeningPorts(HashSet<int> ProcessHashList)
+    internal static List<int> ListeningPorts(HashSet<int> ProcessHashList)
     {
         const int IPv4 = 2;
         const int ListenersWithOwnerPid = 3;

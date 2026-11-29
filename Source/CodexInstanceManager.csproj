@@ -7,24 +7,42 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\mm-agentwork-icon.ico</ApplicationIcon>
-    <Product>AIMoreMoreWork</Product>
-    <AssemblyTitle>AIMoreMoreWork</AssemblyTitle>
+    <Product>MieDeck</Product>
+    <AssemblyTitle>MieDeck</AssemblyTitle>
     <AssemblyName>CodexInstanceManager</AssemblyName>
     <RootNamespace>CodexInstanceManager</RootNamespace>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Assets\mm-agentwork-icon.ico" LogicalName="MmAgentWork.Icon" />
+    <EmbeddedResource Include="Assets\AppIcons\*.ico" LogicalName="MmAgentWork.Icon.%(Filename)" />
     <EmbeddedResource Include="Assets\mm-agentwork-background.png" LogicalName="MmAgentWork.Background" />
     <EmbeddedResource Include="Assets\Avatars\*.png">
       <LogicalName>MmAgentWork.Avatar.%(Filename)</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\THIRD-PARTY-NOTICES.txt" LogicalName="MmAgentWork.ThirdPartyNotices" />
+    <None Include="..\THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" Link="THIRD-PARTY-NOTICES.txt" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.21" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <PackageReference Include="System.Management" Version="8.0.0" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <PackageReference Include="Tomlyn" Version="0.19.0" />
     <PackageReference Include="YamlDotNet" Version="16.3.0" />
   </ItemGroup>
+  <ItemGroup Condition="Exists('..\Workbench\web\dist\index.html')">
+    <EmbeddedResource Include="..\Workbench\web\dist\**\*.*" LogicalName="MmAgentWork.WorkbenchWeb.%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="EnsureWorkbenchWebDistForPublish" BeforeTargets="Publish">
+    <ItemGroup>
+      <_WorkbenchDistAssets Include="..\Workbench\web\dist\assets\*.js;..\Workbench\web\dist\assets\*.css" />
+    </ItemGroup>
+    <Error Condition="!Exists('..\Workbench\web\dist\index.html') or '@(_WorkbenchDistAssets)' == ''" Text="发布前请先构建前端：在 Workbench\web 目录执行 npm run build，确保生成完整的 Workbench\web\dist\index.html 及 assets 资源。" />
+  </Target>
+  <Target Name="RemoveUnusedWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
 </Project>

@@ -37,8 +37,7 @@ internal sealed class RelayCallerDesktop : IRelayCallerDesktop
 
     public async Task<string> RequireAntigravityAsync(string ThreadId, CancellationToken Cancellation)
     {
-        using var Client = AntigravityDesktopClient.Connect();
-        return (await RequireAntigravitySessionAsync(Client, ThreadId, Cancellation)).Title;
+        return (await AntigravityAcpClient.ListAvailableAsync(Cancellation)).Single(Session => Session.Id == ThreadId).Title;
     }
 
     public async Task<(string Title, string HomePath)> RequireDshAsync(DshSettings Settings, string ThreadId, CancellationToken Cancellation)
@@ -50,16 +49,18 @@ internal sealed class RelayCallerDesktop : IRelayCallerDesktop
 
     public async Task NotifyAntigravityAsync(string ThreadId, string RequestId, string Prompt, CancellationToken Cancellation)
     {
-        using var Client = AntigravityDesktopClient.Connect();
-        var Session = await RequireAntigravitySessionAsync(Client, ThreadId, Cancellation);
+        using var Client = AntigravityDesktopClient.TryConnect();
+        if (Client is null)
+            throw new DesktopUnavailableException("Antigravity CLI 结果已保存 请从收件箱读取");
         using var Wait = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
         Wait.CancelAfter(TimeSpan.FromSeconds(25));
         try
         {
             while (true)
             {
+                var Session = await RequireAntigravitySessionAsync(Client, ThreadId, Wait.Token);
                 var Snapshot = await Client.TrajectoryAsync(ThreadId, Wait.Token);
-                if (AntigravityDesktopClient.IsIdle(Snapshot))
+                if (!Session.Running && AntigravityDesktopClient.IsIdle(Snapshot))
                 {
                     int stepCount = AntigravityDesktopClient.StepCount(Snapshot);
                     var Model = await Client.ModelAsync(ThreadId, Session.LastInput, stepCount, Wait.Token);
@@ -67,14 +68,14 @@ internal sealed class RelayCallerDesktop : IRelayCallerDesktop
                     try
                     {
                         var Current = await Client.TrajectoryAsync(ThreadId, Wait.Token);
-                        if (AntigravityDesktopClient.IsIdle(Current) && AntigravityDesktopClient.StepCount(Current) == stepCount)
+                        var CurrentSession = await RequireAntigravitySessionAsync(Client, ThreadId, Wait.Token);
+                        if (!CurrentSession.Running && AntigravityDesktopClient.IsIdle(Current) && AntigravityDesktopClient.StepCount(Current) == stepCount)
                         {
                             await Client.PromptAsync(ThreadId, RequestId, Prompt, Model, Cancellation);
                             return;
                         }
                     }
                     finally { AntigravitySend.Release(); }
-                    Session = await RequireAntigravitySessionAsync(Client, ThreadId, Wait.Token);
                 }
                 await Task.Delay(500, Wait.Token);
             }
