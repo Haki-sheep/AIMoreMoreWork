@@ -516,6 +516,7 @@ export interface WorkbenchHistoryResponse {
 }
 
 export interface WorkbenchContextUsage {
+  details?: { group: string; name: string; tokens: number }[] | null;
   usedTokens?: number | null;
   windowTokens?: number | null;
   usedPercentage?: number | null;

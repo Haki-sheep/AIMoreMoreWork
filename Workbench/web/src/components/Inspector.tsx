@@ -12,6 +12,7 @@ import { paneStyle } from './PaneResize'
 import { SubagentContextDrawer } from './SubagentContextDrawer'
 import { permissionLabels } from './PermissionPicker'
 import GitPanel from './GitPanel'
+import { ContextMeter } from './ContextMeter'
 
 function Elapsed({ startedAt }: { startedAt: string }) {
   const [now, setNow] = useState(Date.now)
@@ -108,22 +109,6 @@ function SessionInfo({ workbench, seat, target }: { workbench: Workbench; seat: 
   </section>
 }
 
-const tokenFormat = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 })
-
-function ContextMeter({ workbench, seatId }: { workbench: Workbench; seatId?: string }) {
-  const usage = useStore(workbench.store, (state) => seatId ? state.transcripts[seatId]?.contextUsage : undefined)
-  const used = usage?.usedTokens
-  const capacity = usage?.windowTokens
-  const percent = usage?.usedPercentage
-  return <section className="context-meter" aria-label="上下文">
-    <div><strong>上下文</strong><span>{percent != null ? `${Math.round(percent)}%` : used != null ? '已用' : '暂无数据'}</span></div>
-    {percent != null && <progress aria-label="上下文占用" value={Math.min(percent, 100)} max={100} />}
-    {used != null && <small title={`${used.toLocaleString()} ${capacity != null ? `/ ${capacity.toLocaleString()} ` : ''}tokens`}>
-      {tokenFormat.format(used)}{capacity != null && ` / ${tokenFormat.format(capacity)}`} tokens
-    </small>}
-  </section>
-}
-
 export default function Inspector({ workbench, workspace, seat, target, visible, online, revision, width, close }: {
   workbench: Workbench; workspace?: WorkbenchWorkspace; seat?: WorkbenchSeatSession; target?: WorkbenchAgentTarget;
   visible: boolean; online: boolean; revision: number; width: number; close: () => void
@@ -146,7 +131,7 @@ export default function Inspector({ workbench, workspace, seat, target, visible,
       </div>
       <IconButton label="关闭检视面板" onClick={close}><PanelRightClose size={16} /></IconButton>
     </header>
-    <ContextMeter workbench={workbench} seatId={seat?.id} />
+    <ContextMeter key={JSON.stringify([seat?.id, seat?.externalSessionId])} workbench={workbench} seat={seat} active={active} />
     <div className="inspector-scroll" role="tabpanel" id={`${id}-changes`} aria-labelledby={`${id}-changes-tab`} hidden={tab !== 'changes'}>
       <GitPanel workbench={workbench} workspaceId={workspace?.id ?? ''} active={active} revision={revision} />
     </div>

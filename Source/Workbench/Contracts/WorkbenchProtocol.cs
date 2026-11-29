@@ -59,6 +59,8 @@ public enum eWorkbenchProviderKind
 
 public enum eWorkbenchPermissionMode { Ask, Auto, Full }
 
+public enum eWorkbenchSessionAction { Archive, Restore, Delete }
+
 public enum eWorkbenchFollowUpMode { Steer, Queue }
 
 public enum eWorkbenchStreamMode
@@ -292,7 +294,10 @@ public sealed record WorkbenchHistoryResponse(WorkbenchSeatSession Seat, List<Wo
     List<WorkbenchCommandReceipt> Receipts, long WatermarkSeq, bool DeliveryUnknownPending, WorkbenchPlan? Plan = null,
     WorkbenchContextUsage? ContextUsage = null);
 
-public sealed record WorkbenchContextUsage(long? UsedTokens, long? WindowTokens, double? UsedPercentage);
+public sealed record WorkbenchContextUsage(long? UsedTokens, long? WindowTokens, double? UsedPercentage,
+    List<WorkbenchContextDetail>? Details = null);
+
+public sealed record WorkbenchContextDetail(string Group, string Name, long Tokens);
 
 public sealed record WorkbenchPlan(string TurnId, List<WorkbenchPlanStep> Steps);
 

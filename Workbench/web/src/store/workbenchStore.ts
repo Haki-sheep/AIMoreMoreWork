@@ -243,6 +243,11 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     syncSubscription(state.seatId, seatId)
   }
 
+  function hasSharedSession(selected: WorkbenchSeatSession[], seats: WorkbenchSeatSession[]) {
+    return selected.some(item => item.externalSessionId && seats.some(other => other.groupId !== item.groupId &&
+      other.externalSessionId === item.externalSessionId && other.instanceId === item.instanceId && other.provider === item.provider))
+  }
+
   async function archiveGroup(groupId: string, archived: boolean) {
     if (archiveChanges.has(groupId)) return
     const previous = store.getState()
@@ -257,6 +262,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
       const groups = store.getState().groups
       if (groups.some((entry) => entry.id === groupId)) patchTopology({ groups: upsert(groups, updated) })
       if (group.formationRunId) void refreshFormations().catch(reportError)
+      if (hasSharedSession(previous.seats.filter(seat => seat.groupId === groupId), previous.seats)) void refresh().catch(reportError)
     } catch (error) {
       const current = store.getState()
       const existing = current.groups.find((entry) => entry.id === groupId)
@@ -329,6 +335,9 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     const remainingIds = new Set(remainingGroups.map((group) => group.id))
     patchTopology({ workspaces: kind === 'workspace' ? workspaces.filter((workspace) => workspace.id !== id) : workspaces,
       groups: remainingGroups, seats: seats.filter((seat) => remainingIds.has(seat.groupId) && !(kind === 'seat' && seat.id === id)) })
+    if (kind !== 'workspace' && hasSharedSession(seats.filter(seat => kind === 'group' ? seat.groupId === id : seat.id === id), seats))
+      void refresh().catch(reportError)
+    if (kind === 'group' && groups.some(group => group.id === id && group.formationRunId)) void refreshFormations().catch(reportError)
   }
 
   function selectWorkspace(workspaceId: string) {

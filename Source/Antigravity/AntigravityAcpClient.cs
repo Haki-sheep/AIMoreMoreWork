@@ -48,10 +48,12 @@ internal sealed class AntigravityAcpClient : IDisposable
             var Page = await Rpc.RequestAsync("session/list", cursor.Length == 0 ? new { } : (object)new { cursor }, Cancellation, SetupTimeout);
             foreach (var Item in Page.GetProperty("sessions").EnumerateArray())
             {
+                string id = Item.RequiredText("sessionId");
+                if (AntigravitySessionLifecycle.Archived(AntigravityDesktopClient.HomePath, id)) continue;
                 string cwd = Item.Text("cwd");
                 if (cwd.Length >= 4 && cwd[0] == '/' && char.IsAsciiLetter(cwd[1]) && cwd[2] == ':') cwd = cwd[1..];
                 if (Path.IsPathFullyQualified(cwd)) cwd = ManagerPaths.Normalize(cwd);
-                SessionList.Add(new(Item.RequiredText("sessionId"), Item.Text("title"), cwd, false, -1,
+                SessionList.Add(new(id, Item.Text("title"), cwd, false, -1,
                     DateTimeOffset.TryParse(Item.Text("updatedAt"), out var Updated) ? Updated : DateTimeOffset.MinValue));
             }
             cursor = Page.Text("nextCursor");
@@ -87,7 +89,8 @@ internal sealed class AntigravityAcpClient : IDisposable
     }
 
     internal async Task<eWorkbenchCommandState> PromptAsync(string sessionId, string cwd, IReadOnlyList<object> ContentList,
-        string model, string thinking, Func<Task> Started, Func<JsonRpcStdioClient.Message, Task> ReadMessage, CancellationToken Cancellation)
+        string model, string thinking, Func<Task> Started, Func<JsonRpcStdioClient.Message, Task> ReadMessage,
+        CancellationToken Cancellation, Func<JsonElement, Task>? ReadUsage = null)
     {
         var Session = (await SessionsAsync(Cancellation)).SingleOrDefault(Item => Item.Id == sessionId);
         string nativeCwd = Session?.Cwd ?? NewDirectoryDict.GetValueOrDefault(sessionId)
@@ -120,6 +123,7 @@ internal sealed class AntigravityAcpClient : IDisposable
             NewDirectoryDict.TryRemove(sessionId, out _);
             Events.Dispose();
             await Pump;
+            if (ReadUsage is not null) await ReadUsage(Result).ConfigureAwait(false);
             return Result.RequiredText("stopReason") switch
             {
                 "end_turn" => eWorkbenchCommandState.Completed,

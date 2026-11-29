@@ -187,7 +187,7 @@ function Archived({ workbench }: { workbench: Workbench }) {
           </div>
         </div>
         {confirm === group.id && <div className="settings-confirm" role="group" aria-label={`确认永久删除 ${title}`}>
-          <span>永久删除「{title}」及其工作台聊天记录？</span>
+          <span>{group.formationRunId ? '永久删除此编队、关联的原生会话及子会话' : '永久删除原生会话及其工作台记录，Codex 会一并删除关联的子会话'}「{title}」？此操作无法撤销。</span>
           <button type="button" className="secondary-button" disabled={deleting} onClick={() => setConfirm('')}>取消</button>
           <button type="button" className="danger-button" disabled={deleting} onClick={() => void remove(group.id)}>{deleting ? '删除中…' : '确认永久删除'}</button>
         </div>}

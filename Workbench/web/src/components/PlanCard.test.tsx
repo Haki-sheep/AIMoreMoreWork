@@ -32,3 +32,14 @@ it('renders step progress with accessible states and collapses the list', () => 
   expect(screen.getByRole('region', { name: '本轮计划' }).classList.contains('plan-finished')).toBe(true)
   expect(screen.getByText('3/3')).toBeTruthy()
 })
+
+it('freezes the in-progress step and marks the plan stopped once the turn is no longer running', () => {
+  const { container, rerender } = render(<PlanCard steps={steps} live={false} />)
+  const card = within(screen.getByRole('region', { name: '计划' }))
+  expect(container.querySelector('.plan-badge')?.textContent).toBe('已停止')
+  expect(card.queryByRole('listitem', { current: 'step' })).toBeNull()
+  expect(card.getAllByRole('listitem')[1].textContent).toBe('编写计划卡片已停止')
+  expect(container.querySelector('.plan-card')?.classList.contains('plan-active')).toBe(false)
+  rerender(<PlanCard steps={steps.map((step) => ({ ...step, status: 'completed' }))} live={false} />)
+  expect(container.querySelector('.plan-badge')).toBeNull()
+})

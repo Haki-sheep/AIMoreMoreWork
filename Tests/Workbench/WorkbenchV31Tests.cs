@@ -221,13 +221,20 @@ internal static partial class WorkbenchTests
         }
 
         using var Reopened = new WorkbenchSessionStore(dbPath);
+        using var LifecycleProvider = new ReviewProvider(Root);
         using var Restarted = new WorkbenchGatewayServer(Reopened, new WorkbenchLeaseRegistry(Relay), new WorkbenchGitService(),
-            new WorkbenchTerminalService(), [], () => Settings, Relay: Relay);
+            new WorkbenchTerminalService(), [LifecycleProvider], () => Settings, Relay: Relay);
         await Restarted.StartAsync(Deadline.Token);
         using var RestartedHttp = ReviewHttp(Restarted);
         var RestartedState = await GetJsonAsync(RestartedHttp, "api/v1/bootstrap");
         Check(RestartedState.GetProperty("preferences").GetProperty("followUpMode").GetString() == "queue" &&
             Reopened.ListSeats().Count(Seat => Seat.ExternalSessionId == "relay-created") == 1, "V3.1 queue preference and archived adoption survive restart");
+        var ArchivedSeat = Reopened.ListSeats().Single(Seat => Seat.ExternalSessionId == "relay-created");
+        using (var Removed = await RestartedHttp.DeleteAsync($"api/v1/groups/{ArchivedSeat.GroupId}"))
+            Check(Removed.StatusCode == System.Net.HttpStatusCode.NoContent &&
+                LifecycleProvider.SessionActionList.Contains(("relay-created", eWorkbenchSessionAction.Delete)), "archived relay chat deletes its exact native binding");
+        await GetJsonAsync(RestartedHttp, "api/v1/bootstrap");
+        Check(Reopened.ListSeats().All(Seat => Seat.ExternalSessionId != "relay-created"), "completed relay history cannot recreate a permanently deleted chat");
 
         Task<object> ExecuteAsync(string Command, object Arguments) =>
             AgentService.ExecuteAsync(new(Host.Id, "main-session", Command, JsonSerializer.SerializeToElement(Arguments)), Deadline.Token);

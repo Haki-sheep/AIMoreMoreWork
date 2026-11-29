@@ -16,6 +16,7 @@ internal sealed class ClaudeWorkbenchStream(CliWorkbenchTurn Turn)
     private int blockCount;
     private string usageModel = "";
     private long? lastInputTokens;
+    private readonly List<WorkbenchContextDetail> LastDetailList = new();
 
     public JsonElement Result { get; private set; }
 
@@ -41,6 +42,10 @@ internal sealed class ClaudeWorkbenchStream(CliWorkbenchTurn Turn)
                     usageModel = Message.Text("model");
                     lastInputTokens = WorkbenchUsageSamples.PromptTokens(Message.Field("usage"), "input_tokens",
                         "cache_read_input_tokens", "cache_creation_input_tokens");
+                    LastDetailList.Clear();
+                    WorkbenchUsageSamples.AddCounts(LastDetailList, "最近一次请求", Message.Field("usage"),
+                        ("input_tokens", "未缓存输入"), ("cache_read_input_tokens", "缓存读取"),
+                        ("cache_creation_input_tokens", "缓存写入"), ("output_tokens", "输出"));
                 }
                 await ReadAssistantAsync(Data).ConfigureAwait(false);
                 break;
@@ -60,7 +65,8 @@ internal sealed class ClaudeWorkbenchStream(CliWorkbenchTurn Turn)
                 {
                     var Model = Data.Field("modelUsage").Field(usageModel);
                     var Usage = WorkbenchUsageSamples.FromCounts(lastInputTokens, WorkbenchUsageSamples.Count(Model, "contextWindow"));
-                    if (Usage?.WindowTokens is not null || !Data.Has("context_window")) await Turn.ContextAsync(Usage).ConfigureAwait(false);
+                    if (Usage is not null && (Usage.WindowTokens is not null || !Data.Has("context_window")))
+                        await Turn.ContextAsync(Usage with { Details = LastDetailList.ToList() }).ConfigureAwait(false);
                 }
                 Result = Data.Clone();
                 break;

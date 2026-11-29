@@ -72,6 +72,8 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
                 permission_mode INTEGER, title_customized INTEGER,
                 FOREIGN KEY(group_id, workspace_id) REFERENCES groups(id, workspace_id) ON DELETE CASCADE);
             CREATE INDEX IF NOT EXISTS seats_group ON seats(group_id);
+            CREATE TABLE IF NOT EXISTS deleted_native_sessions(provider INTEGER NOT NULL, instance_id TEXT NOT NULL, external_id TEXT NOT NULL,
+                PRIMARY KEY(provider, instance_id, external_id));
             CREATE TABLE IF NOT EXISTS cursor_elevated_sessions(
                 instance_id TEXT NOT NULL, external_session_id TEXT NOT NULL,
                 PRIMARY KEY(instance_id, external_session_id));
@@ -261,6 +263,14 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
     }
 
     public void DeleteSeat(string SeatId) => DeleteWithAttachments("DELETE FROM seats WHERE id=$id", SeatId);
+
+    internal bool NativeSessionDeleted(eWorkbenchProviderKind Provider, string InstanceId, string ExternalId) =>
+        Use("SELECT 1 FROM deleted_native_sessions WHERE provider=$provider AND instance_id=$instance AND external_id=$id",
+            Query => Query.ExecuteScalar() is not null, ("$provider", (int)Provider), ("$instance", InstanceId), ("$id", ExternalId));
+
+    internal void RecordNativeDeletion(eWorkbenchProviderKind Provider, string InstanceId, string ExternalId) =>
+        Execute("INSERT OR IGNORE INTO deleted_native_sessions(provider,instance_id,external_id) VALUES($provider,$instance,$id)",
+            ("$provider", (int)Provider), ("$instance", InstanceId), ("$id", ExternalId));
 
     public List<WorkbenchTranscriptItem> ListItems(string SeatId) =>
         Query<WorkbenchTranscriptItem>("SELECT data FROM transcript_items WHERE seat_id=$seat ORDER BY rowid", ("$seat", SeatId));

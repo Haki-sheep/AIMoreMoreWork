@@ -563,14 +563,29 @@ label:hover > .avatar-field .agent-mark { transform: rotate(-8deg) scale(1.12); 
 .plan-step:nth-child(4) { animation-delay: 90ms; }
 .plan-step:nth-child(n + 5) { animation-delay: 120ms; }
 .plan-icon { transition: border-color var(--dur-3) var(--ease-out), background-color var(--dur-3) var(--ease-out); }
-.plan-step.in_progress .plan-icon::after { animation: spin .9s linear infinite; }
+.plan-card:not(.plan-stopped) .plan-step.in_progress .plan-icon::after { animation: spin .9s linear infinite; }
 .plan-step.completed .plan-icon { animation: check-pop 380ms var(--ease-spring); }
 .plan-step.completed .plan-icon > svg { stroke-dasharray: 24; stroke-dashoffset: 0; animation: check-draw 420ms var(--ease-out) 80ms both; }
-.plan-step.in_progress .plan-text {
+.plan-card:not(.plan-stopped) .plan-step.in_progress .plan-text {
   background: linear-gradient(90deg, var(--text) 0 35%, var(--running-ink) 50%, var(--text) 65% 100%); background-size: 250% 100%;
   -webkit-background-clip: text; background-clip: text; color: transparent; animation: text-shimmer 2.4s linear infinite;
 }
 @keyframes check-draw { from { stroke-dashoffset: 24; } }
+.plan-stopped .plan-step.in_progress .plan-icon { border-style: solid; border-color: var(--line-strong); transition: border-color var(--dur-3); }
+.plan-stopped .plan-step.in_progress .plan-icon::after { border-top-color: var(--muted); rotate: 45deg; transition: border-color var(--dur-3); }
+.plan-stopped .plan-step.in_progress { color: var(--muted); }
+.plan-stopped .plan-progress > i { background-color: var(--muted); }
+.plan-badge { animation: pop-in var(--dur-2) var(--ease-out) both; }
+.plan-activity { animation: rise-in var(--dur-3) var(--ease-out) both; }
+.context-meter progress::-webkit-progress-value { transition: width 600ms var(--ease-out); }
+.context-meter { transition: border-color var(--dur-3) var(--ease-out); }
+.context-meter.context-danger { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+.context-details { animation: rise-in var(--dur-3) var(--ease-out) both; }
+.context-stack > i { animation: stack-grow 600ms var(--ease-out) both; transform-origin: left center; }
+.context-stack > i:nth-child(2) { animation-delay: 40ms; }
+.context-stack > i:nth-child(3) { animation-delay: 80ms; }
+.context-stack > i:nth-child(n + 4) { animation-delay: 120ms; }
+@keyframes stack-grow { from { scale: 0 1; } }
 
 /* ---------- 通用关键帧 ---------- */
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }

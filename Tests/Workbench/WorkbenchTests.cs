@@ -83,6 +83,7 @@ internal static partial class WorkbenchTests
             await TestV3EcosystemAsync(Root, Check);
             Console.WriteLine("[wb] TestV3SeatPermissions...");
             await TestV3SeatPermissionsAsync(Root, Check);
+            await TestSessionLifecycleAsync(Root, Check);
             Console.WriteLine("[wb] TestV31FollowUpContextAndRelay...");
             await TestV31Async(Root, Check);
             await TestV31ReboundDeliveryLockAsync(Root, Check);
@@ -305,8 +306,9 @@ internal static partial class WorkbenchTests
             WorkspaceImage = await UploadAsync(Http, workspaceCleanupId, "workspace.png", "image/png", PngList);
         }
         using var Reloaded = new WorkbenchSessionStore(dbPath);
+        using var ReloadedProvider = new ReviewProvider(Root);
         using var Restarted = new WorkbenchGatewayServer(Reloaded, new WorkbenchLeaseRegistry(), new WorkbenchGitService(),
-            new WorkbenchTerminalService(), [], () => new ManagerSettings());
+            new WorkbenchTerminalService(), [ReloadedProvider], () => new ManagerSettings());
         await Restarted.StartAsync(CancellationToken.None);
         using var ReloadHttp = ReviewHttp(Restarted);
         var History = await GetJsonAsync(ReloadHttp, $"api/v1/seats/{seatId}/history");
@@ -584,6 +586,12 @@ internal static partial class WorkbenchTests
         string InstanceId = "primary") : IWorkbenchProvider, IWorkbenchFormationModelResolver
     {
         public eWorkbenchProviderKind Kind => ProviderKind;
+        public List<(string? Id, eWorkbenchSessionAction Action)> SessionActionList { get; } = [];
+        public Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action, CancellationToken Cancellation)
+        {
+            SessionActionList.Add((Seat.ExternalSessionId, Action));
+            return Task.CompletedTask;
+        }
         public int CreateCount { get; private set; }
         public List<(string SessionId, string Model, string Thinking)> SentList { get; } = [];
         public bool SupportsImages { get; set; }
@@ -1295,8 +1303,8 @@ rl.on('line', (line) => {
         Check(crossBlocked && CrossBridge.SendCount == 0, "M2 Relay DispatchAsync blocked while DeliveryUnknown lock exists");
 
         // 删除席位、组与工作区后，独立锁仍保留
-        using (var DelSeat = await Http2.DeleteAsync($"api/v1/seats/{seatId}")) Check(DelSeat.IsSuccessStatusCode, "M2 delete original seat");
-        using (var DelSeat2 = await Http2.DeleteAsync($"api/v1/seats/{secondSeatId}")) Check(DelSeat2.IsSuccessStatusCode, "M2 delete second seat");
+        using (var DelSeat = await Http2.DeleteAsync($"api/v1/seats/{seatId}")) Check(DelSeat.StatusCode == HttpStatusCode.Conflict, "unconfirmed delivery blocks native deletion at original seat");
+        using (var DelSeat2 = await Http2.DeleteAsync($"api/v1/seats/{secondSeatId}")) Check(DelSeat2.StatusCode == HttpStatusCode.Conflict, "unconfirmed delivery blocks native deletion at alias");
         using (var DelWs = await Http2.DeleteAsync($"api/v1/workspaces/{workspaceId}")) Check(DelWs.IsSuccessStatusCode, "M2 delete workspace");
         Check(Store2.FindDeliveryUnknownLock(eWorkbenchProviderKind.Codex, "primary", targetNativeId) is not null, "M2 independent persisted lock survives seat/group/workspace cascade delete");
 
@@ -1458,8 +1466,8 @@ rl.on('line', (line) => {
         using var MultiHttp = new HttpClient(new HttpClientHandler { UseProxy = false }) { BaseAddress = MultiGateway.BaseUri, Timeout = TimeSpan.FromSeconds(10) };
         MultiHttp.DefaultRequestHeaders.Add(WorkbenchProtocol.TokenHeader, MultiGateway.SessionToken);
         // 删除 A、B 原席并重挂第三席，历史须同时列出 A 与 B
-        using (await MultiHttp.DeleteAsync("api/v1/seats/seat-ma")) { }
-        using (await MultiHttp.DeleteAsync("api/v1/seats/seat-mb")) { }
+        MultiStore.DeleteSeat("seat-ma");
+        MultiStore.DeleteSeat("seat-mb");
         var Remount = await PostJsonAsync(MultiHttp, "api/v1/groups", new { workspaceId = "ws-m", title = "重挂席 C", provider = "codex", instanceId = "primary", externalSessionId = multiNativeId });
         string seatC = Remount.GetProperty("seat").GetProperty("id").GetString()!;
         var HistoryC = await GetJsonAsync(MultiHttp, $"api/v1/seats/{seatC}/history");
@@ -1537,8 +1545,8 @@ rl.on('line', (line) => {
             "M2 resolving originSeatId=seat-db from seat-da route leaves seat-da lock and receipt intact");
         // 删除原席后重挂第三席，重新制造双席同号并验证重挂席历史带出双来源席且缺 originSeatId 时返回 409
         DupStore.SaveDeliveryUnknownLock(new(eWorkbenchProviderKind.Codex, "primary", dupNativeId, "same-req-id", "seat-db", "二次模拟 B", DateTimeOffset.UtcNow));
-        using (await DupHttp.DeleteAsync("api/v1/seats/seat-da")) { }
-        using (await DupHttp.DeleteAsync("api/v1/seats/seat-db")) { }
+        DupStore.DeleteSeat("seat-da");
+        DupStore.DeleteSeat("seat-db");
         var DupRemount = await PostJsonAsync(DupHttp, "api/v1/groups", new { workspaceId = "ws-d", title = "重挂席 C", provider = "codex", instanceId = "primary", externalSessionId = dupNativeId });
         string dupSeatC = DupRemount.GetProperty("seat").GetProperty("id").GetString()!;
         var DupHistoryC = await GetJsonAsync(DupHttp, $"api/v1/seats/{dupSeatC}/history");

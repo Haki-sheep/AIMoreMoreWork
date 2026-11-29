@@ -79,6 +79,9 @@ public interface IWorkbenchProvider : IDisposable
 {
     eWorkbenchProviderKind Kind { get; }
 
+    Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action,
+        CancellationToken Cancellation) => throw new NotSupportedException("当前 Agent 未提供原生会话操作");
+
     bool SupportsEagerSessionCreation => false;
 
     Task<List<WorkbenchAgentTarget>> ProbeTargetsAsync(ManagerSettings Settings, CancellationToken Cancellation);
@@ -109,6 +112,9 @@ public interface IWorkbenchProvider : IDisposable
 
     Task RenameSessionAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, string Title, CancellationToken Cancellation)
         => Task.CompletedTask;
+
+    Task<WorkbenchContextUsage?> ReadContextDetailsAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, string Cwd, CancellationToken Cancellation)
+        => Task.FromResult<WorkbenchContextUsage?>(null);
 
     Task ReleaseUnusedSessionAsync(ManagerSettings Settings, string InstanceId, string ExternalSessionId)
         => Task.CompletedTask;

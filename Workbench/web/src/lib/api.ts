@@ -3,6 +3,7 @@ import type {
   WorkbenchAgentTarget, WorkbenchAnswerUserInputRequest, WorkbenchApprovalDecision, WorkbenchBootstrapResponse, WorkbenchCommandReceipt,
   WorkbenchCreateGroupRequest, WorkbenchCreateGroupResponse, WorkbenchExternalSession,
   WorkbenchGitDiffResult, WorkbenchGitSnapshot, WorkbenchHistoryResponse, WorkbenchSeatSession,
+  WorkbenchContextUsage,
   WorkbenchSendMessageRequest, WorkbenchSendMessageResponse, WorkbenchTerminalInfo,
   WorkbenchThreadGroup, WorkbenchWorkspace, WorkbenchFolderPickResult,
   WorkbenchCreateFormationRequest, WorkbenchCreateFormationResponse, WorkbenchFormationActionRequest,
@@ -138,6 +139,7 @@ export function createApi(token: string | (() => string)) {
     renameSeat: (value: string, title: string) => request<WorkbenchSeatSession>(seat(value), 'PATCH', { title }),
     deleteSeat: (value: string) => request<void>(seat(value), 'DELETE'),
     history: (value: string) => request<WorkbenchHistoryResponse>(`${seat(value)}/history`),
+    contextUsage: (value: string) => request<{ usage?: WorkbenchContextUsage | null }>(`${seat(value)}/context-usage`),
     uploadAttachment: (value: string, body: WorkbenchUploadAttachmentRequest) =>
       request<WorkbenchImageAttachment>(`${seat(value)}/attachments`, 'POST', body),
     subagents: (value: string) => request<WorkbenchSeatSubagentsResponse>(`${seat(value)}/subagents`),

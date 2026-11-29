@@ -71,13 +71,36 @@ it('shows context in the default inspector tab and follows the selected seat and
     { usedTokens: 426000, windowTokens: 1000000, usedPercentage: 42.6 }, '') }))
   expect(meter.getByText('426K / 1M tokens')).toBeTruthy()
   expect(meter.getByText('43%')).toBeTruthy()
+  fireEvent.click(meter.getByRole('button', { name: '上下文明细' }))
+  expect(meter.getByText('剩余空间')).toBeTruthy()
+  expect(meter.getByTitle('574,000 tokens')).toBeTruthy()
   fireEvent.click(screen.getByRole('tab', { name: '会话' }))
   act(() => socket.receive({ type: 'seat.snapshot', seat, items: [], receipts: [], watermarkSeq: 2,
     deliveryUnknownPending: false, contextUsage: { usedPercentage: 7 } }))
   expect(meter.getByRole('progressbar')).toHaveProperty('value', 7)
   act(() => workbench.selectSeat(otherSeat.id))
-  expect(meter.getByText('暂无数据')).toBeTruthy()
-  expect(meter.queryByRole('progressbar')).toBeNull()
+  const otherMeter = within(screen.getByRole('region', { name: '上下文' }))
+  expect(otherMeter.getByText('暂无数据')).toBeTruthy()
+  expect(otherMeter.queryByRole('progressbar')).toBeNull()
+})
+
+it('loads native categories only when expanded and discards them on a seat switch', async () => {
+  const claude = { ...seat, provider: 'claude' as const, externalSessionId: 'native-claude' }
+  const contextUsage = vi.fn<WorkbenchApi['contextUsage']>(async () => ({ usage: { usedTokens: 400, windowTokens: 1000,
+    usedPercentage: 40, details: [{ group: '占用分类', name: 'MCP tools', tokens: 35 },
+      { group: 'MCP 工具', name: '示例工具', tokens: 35 }] } }))
+  const workbench = openWorkbench({ ...bootstrap, seats: [claude, otherSeat] }, { contextUsage })
+  render(<App workbench={workbench} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Git Diff' }))
+  const meter = within(await screen.findByRole('region', { name: '上下文' }))
+  expect(contextUsage).not.toHaveBeenCalled()
+  fireEvent.click(meter.getByRole('button', { name: '上下文明细' }))
+  expect(await meter.findByText('3.5%')).toBeTruthy()
+  expect(contextUsage).toHaveBeenCalledExactlyOnceWith(claude.id)
+  fireEvent.click(meter.getByText('MCP 工具 · 1'))
+  expect(meter.getByText('示例工具')).toBeTruthy()
+  act(() => workbench.selectSeat(otherSeat.id))
+  expect(within(screen.getByRole('region', { name: '上下文' })).queryByText('示例工具')).toBeNull()
 })
 
 it('renders the latest plan above the composer and isolates snapshots and updates by seat', async () => {
@@ -91,6 +114,9 @@ it('renders the latest plan above the composer and isolates snapshots and update
   const socket = TestSocket.connections[0]
   await act(async () => socket.open())
   expect(screen.queryByRole('region', { name: '计划' })).toBeNull()
+  act(() => socket.receive({ type: 'seat.snapshot', seat: { ...seat, running: true, activeTurnId: 'turn' }, items: [],
+    receipts: [{ clientRequestId: 'plan-request', seatId: seat.id, turnId: 'turn', state: 'active', errorMessage: '', seq: 0, updatedAt: timestamp }],
+    watermarkSeq: 0, deliveryUnknownPending: false }))
   act(() => socket.receive({ type: 'seat.event', event: event(1, 'plan.updated', { ...firstPlan }, '') }))
   const card = screen.getByRole('region', { name: '计划' })
   expect(card.closest('.timeline')?.nextElementSibling?.classList.contains('composer-region')).toBe(true)
@@ -658,7 +684,7 @@ it('rejects oversized picker images and disables the image picker for unsupporte
   expect(screen.getByTitle('此 Agent 暂不支持图片')).toBeTruthy()
 })
 
-it('shows a live quota ring, grouped details and dot-based reconnect for local agents', async () => {
+it('opens the desktop for each local agent and keeps quota details independent', async () => {
   const quotaTarget = { ...target, quota: { planName: 'Google AI Pro', primaryPercent: 50, windows: [
     { group: 'Gemini Models', label: 'Weekly', remainingPercent: 50, resetText: '明天重置' },
     { group: 'Gemini Models', label: '5h', remainingPercent: 77 },
@@ -666,13 +692,16 @@ it('shows a live quota ring, grouped details and dot-based reconnect for local a
   ] } }
   const offline = { ...target, key: 'cursor', provider: 'cursor' as const, instanceId: 'cursor', displayName: 'Cursor CLI', availability: 'offline' as const }
   const login = { ...target, key: 'dsh', provider: 'dsh' as const, instanceId: 'dsh', displayName: 'DeepSeek Harness', availability: 'needsLogin' as const }
-  const values = [quotaTarget, offline, login]
+  const second = { ...target, key: 'codex:second', instanceId: 'second', displayName: 'Codex实例2' }
+  const claude = { ...target, key: 'claude', provider: 'claude' as const, instanceId: 'claude', displayName: 'Claude Code' }
+  const ag = { ...target, key: 'antigravity', provider: 'antigravity' as const, instanceId: 'antigravity', displayName: 'Antigravity App' }
+  const values = [quotaTarget, second, claude, offline, login, ag]
   const targets = vi.fn<WorkbenchApi['targets']>(async () => values)
   const launch = vi.fn<WorkbenchApi['launch']>().mockResolvedValue(undefined)
   render(<App workbench={openWorkbench({ ...bootstrap, targets: values }, { launch, targets })} />)
   fireEvent.click(sidebar().getByText('本机 Agent'))
   expect(sidebar().queryByText(/^Ready$|^Offline$|^NeedsLogin$|^Unavailable$/)).toBeNull()
-  expect(sidebar().getByRole('img', { name: '已连接' }).classList.contains('target-ready')).toBe(true)
+  expect(sidebar().getAllByRole('img', { name: '已连接' })).toHaveLength(4)
   expect(sidebar().getByRole('img', { name: '离线' }).classList.contains('target-offline')).toBe(true)
   expect(sidebar().getByRole('img', { name: '需登录' }).classList.contains('target-needsLogin')).toBe(true)
   const quota = sidebar().getByRole('button', { name: 'Local Codex 额度明细' })
@@ -681,12 +710,13 @@ it('shows a live quota ring, grouped details and dot-based reconnect for local a
   expect(sidebar().getByText('Gemini Models')).toBeTruthy()
   expect(sidebar().getByText('明天重置')).toBeTruthy()
   expect(sidebar().getByText('100% 剩余')).toBeTruthy()
-  fireEvent.click(sidebar().getByRole('button', { name: '重连 Cursor CLI' }))
-  await waitFor(() => expect(targets).toHaveBeenCalledTimes(1))
-  expect(launch).toHaveBeenCalledExactlyOnceWith(offline)
-  fireEvent.click(sidebar().getByRole('button', { name: '打开 DeepSeek Harness' }))
-  await waitFor(() => expect(targets).toHaveBeenCalledTimes(2))
-  expect(launch).toHaveBeenCalledTimes(2)
+  expect(launch).not.toHaveBeenCalled()
+  for (const [index, row] of values.entries()) {
+    fireEvent.click(sidebar().getByRole('button', { name: `打开 ${row.displayName}` }))
+    await waitFor(() => expect(targets).toHaveBeenCalledTimes(index + 1))
+    expect(launch).toHaveBeenNthCalledWith(index + 1, row)
+  }
+  expect(quota.getAttribute('aria-expanded')).toBe('true')
   fireEvent.click(sidebar().getByRole('button', { name: '新建会话' }))
   const dialog = within(screen.getByRole('dialog', { name: '新建会话' }))
   expect(dialog.getByRole('option', { name: 'Local Codex' })).toBeTruthy()

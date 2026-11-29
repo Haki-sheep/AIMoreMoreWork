@@ -444,10 +444,43 @@ details:not([open]) > summary > .group-chevron { transform: rotate(-90deg); }
 .seat-action-popover kbd { margin-left: auto; color: var(--muted); font: 10px var(--mono); }
 .inspector .panel-header { min-height: 52px; }
 .inspector-scroll { min-height: 0; overflow-y: auto; padding: 11px; }
-.context-meter { flex: none; padding: 12px 15px; border-bottom: 1px solid var(--line); }
-.context-meter > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.context-meter span, .context-meter small { color: var(--muted); font-variant-numeric: tabular-nums; }
-.context-meter progress { display: block; width: 100%; height: 5px; margin: 8px 0 4px; accent-color: var(--running); }
+/* 上下文用量 与检视卡片同款圆角卡 进度色随占用升高由陶土橙转警告色和危险色 */
+.context-meter { --context-fill: var(--brand); flex: none; display: grid; gap: 6px; margin: 11px 11px 0; padding: 10px 11px 11px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); box-shadow: var(--elev-1); }
+.context-meter.context-warn { --context-fill: var(--warn); }
+.context-meter.context-danger { --context-fill: var(--danger); }
+.context-toggle { display: flex; width: 100%; align-items: center; gap: 6px; margin: -3px -4px 0; padding: 3px 4px; border-radius: 7px; text-align: left; box-sizing: content-box; }
+.context-toggle:hover { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+.context-toggle > strong { flex: 1; font-size: 12px; font-weight: 660; }
+.context-toggle > span { color: var(--text); font: 600 12px var(--mono); }
+.context-meter.context-warn .context-toggle > span { color: var(--warn-ink); }
+.context-meter.context-danger .context-toggle > span { color: var(--danger-ink); }
+.context-toggle > svg { color: var(--muted); }
+.context-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.context-meter progress { appearance: none; display: block; width: 100%; height: 6px; overflow: hidden; border: 0; border-radius: 6px; background: var(--raised); }
+.context-meter progress::-webkit-progress-bar { border-radius: 6px; background: var(--raised); }
+.context-meter progress::-webkit-progress-value { border-radius: 6px; background: linear-gradient(90deg, color-mix(in srgb, var(--context-fill) 70%, var(--glow-b)), var(--context-fill)); }
+.context-meter > small { color: var(--dim); font: 11px var(--mono); font-variant-numeric: tabular-nums; }
+.context-details { display: grid; gap: 10px; max-height: 36vh; overflow: auto; margin-top: 4px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12px; }
+.context-details > section > strong { display: block; margin-bottom: 3px; color: var(--muted); font-size: 11px; font-weight: 650; letter-spacing: .03em; }
+.context-details dl { display: grid; gap: 1px; margin: 0; }
+.context-details dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 3px 5px; margin-inline: -5px; border-radius: 6px; }
+.context-details dl > div:hover { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+.context-details dt { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.context-details dd { margin: 0; color: var(--text); font: 11px var(--mono); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.context-details dd small { display: inline-block; min-width: 4.2em; color: var(--dim); text-align: right; }
+.context-details details summary { color: var(--muted); font-size: 11px; font-weight: 600; cursor: pointer; }
+.context-details details summary:hover { color: var(--text); }
+.context-details > small { color: var(--dim); }
+.context-stack { display: flex; height: 8px; overflow: hidden; gap: 2px; border-radius: 4px; background: var(--raised); }
+.context-stack > i { min-width: 2px; border-radius: 2px; }
+.context-swatch { flex: none; width: 8px; height: 8px; border-radius: 3px; }
+:is(.context-stack > i, .context-swatch)[data-tone="0"] { background: var(--glow-a); }
+:is(.context-stack > i, .context-swatch)[data-tone="1"] { background: var(--glow-b); }
+:is(.context-stack > i, .context-swatch)[data-tone="2"] { background: var(--glow-c); }
+:is(.context-stack > i, .context-swatch)[data-tone="3"] { background: var(--running-ink); }
+:is(.context-stack > i, .context-swatch)[data-tone="4"] { background: var(--success-ink); }
+:is(.context-stack > i, .context-swatch)[data-tone="5"] { background: var(--warn-ink); }
+.context-swatch:not([data-tone]) { border: 1px dashed var(--line-strong); }
 .inspector-card { display: grid; gap: 5px; min-width: 0; margin-bottom: 10px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--canvas); }
 .inspector-section-header { display: flex; align-items: center; justify-content: space-between; gap: 7px; min-height: 24px; }
 .inspector-section-header h3 { font-size: 12px; font-weight: 660; }
@@ -801,3 +834,5 @@ button.agent-identity:hover, button.agent-identity[aria-expanded="true"] { backg
 .plan-step.in_progress .plan-icon { border: 1.5px solid color-mix(in srgb, var(--brand) 25%, transparent); }
 .plan-step.in_progress .plan-icon::after { position: absolute; inset: -1.5px; border: 1.5px solid transparent; border-top-color: var(--brand); border-radius: 50%; content: ""; }
 .plan-step.completed .plan-icon { border: 0; background: var(--muted); }
+.plan-badge { padding: 1px 7px; border: 1px solid var(--line-strong); border-radius: 10px; color: var(--muted); font-size: 10px; }
+.plan-activity { margin-top: -6px; }

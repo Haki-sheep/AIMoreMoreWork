@@ -86,7 +86,8 @@ internal static partial class WorkbenchTests
                 "V3 review missing and failed capability probes block dispatch prior to receipt");
 
             using (var Deleted = await Http.DeleteAsync($"api/v1/seats/{CursorSeatId}"))
-                Check(Deleted.StatusCode == HttpStatusCode.NoContent, "V3 review deletes the workbench view of a Full native session");
+                Check(Deleted.StatusCode == HttpStatusCode.NoContent && Cursor.SessionActionList.Contains((CursorThreadId, eWorkbenchSessionAction.Delete)),
+                    "native delete routes to the bound Cursor instance and exact session");
             var Remounted = await PostJsonAsync(Http, "api/v1/groups", new
             {
                 workspaceId = WorkspaceId, provider = "cursor", instanceId = CursorRelayRunner.InstanceId, externalSessionId = CursorThreadId

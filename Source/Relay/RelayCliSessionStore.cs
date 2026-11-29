@@ -43,6 +43,12 @@ public sealed class RelayCliSessionStore
         SettingsStore.AtomicWrite(Path.Combine(Root, Item.Id + ".json"), JsonSerializer.SerializeToUtf8Bytes(Item));
     }
 
+    internal void ApplyLifecycle(string Id, Workbench.eWorkbenchSessionAction Action)
+    {
+        RequireId(Id);
+        Workbench.WorkbenchSessionFiles.Apply(Root, [Id + ".json"], Action);
+    }
+
     private RelayCliSession Read(string PathValue) => JsonSerializer.Deserialize<RelayCliSession>(File.ReadAllBytes(PathValue)) ?? throw new InvalidDataException(Agent + " 会话记录为空 " + PathValue);
 
     private void RequireId(string Id)

@@ -33,6 +33,15 @@ public sealed class ClaudeWorkbenchProvider : IWorkbenchProvider
     public eWorkbenchProviderKind Kind => eWorkbenchProviderKind.Claude;
 
     #region Sessions
+    public Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action, CancellationToken Cancellation)
+    {
+        Cancellation.ThrowIfCancellationRequested();
+        CliWorkbenchJson.RequireInstance(Seat.InstanceId, InstanceId);
+        string id = WorkbenchSessionFiles.Id(Seat);
+        WorkbenchSessionFiles.ApplyCli(InstanceId, id, Action);
+        return Task.CompletedTask;
+    }
+
     public async Task<List<WorkbenchAgentTarget>> ProbeTargetsAsync(ManagerSettings Settings, CancellationToken Cancellation)
     {
         Cancellation.ThrowIfCancellationRequested();
@@ -71,7 +80,7 @@ public sealed class ClaudeWorkbenchProvider : IWorkbenchProvider
         string? defaultThinking = ModelThinkingDict?.GetValueOrDefault(defaultModel)?.Contains(Preferences.Thinking ?? "", StringComparer.Ordinal) == true
             ? Preferences.Thinking : null;
         var Capabilities = new WorkbenchProviderCapabilities(eWorkbenchStreamMode.Delta, true, ready, true, ready, ThinkingList.Count > 0,
-            true, "local-transcript", false, SupportsImages: ready, SupportsPermissionMode: ready,
+            true, "local-transcript", true, SupportsImages: ready, SupportsPermissionMode: ready,
             PermissionModeDescriptions: ready ? DescribePermissionModes() : null);
         return [new(InstanceId, Kind, InstanceId, "Claude Code", "CL", "#C97758", eAvailability, detail, defaultModel,
             ModelList, ThinkingList, Capabilities, "/avatars/claude.png", defaultThinking, ModelThinkingDict)];
@@ -435,8 +444,42 @@ public sealed class ClaudeWorkbenchProvider : IWorkbenchProvider
     public Task RespondApprovalAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, string ApprovalId, eWorkbenchApprovalDecision Decision, CancellationToken Cancellation)
         => Turns.RespondAsync(Seat, ApprovalId, Decision, Cancellation);
 
+    public async Task<WorkbenchContextUsage?> ReadContextDetailsAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, string Cwd,
+        CancellationToken Cancellation)
+    {
+        string sessionId = CliWorkbenchJson.RequireSession(Seat);
+        if (FindTranscript(sessionId) is null) return null;
+        var Info = ClaudeCodeCli.StartInfo(ClaudeCodeCli.ResolvePath(), Cwd, Seat.Model);
+        foreach (string argument in new[] { "--print", "--resume", sessionId, "--fork-session", "--no-session-persistence",
+            "--input-format", "stream-json", "--output-format", "stream-json", "--verbose" }) Info.ArgumentList.Add(argument);
+        const string initialize = """{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}""";
+        const string query = """{"type":"control_request","request_id":"usage","request":{"subtype":"get_context_usage","detail":"summary"}}""";
+        using var Deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+        Deadline.CancelAfter(TimeSpan.FromSeconds(25));
+        WorkbenchContextUsage? Usage = null;
+        var Execution = await CliWorkbenchProcess.RunInteractiveAsync(Info, "Claude Code", initialize + "\n", async (line, Writer, Token) =>
+        {
+            using var Document = JsonDocument.Parse(line);
+            var Frame = Document.RootElement;
+            if (Frame.Text("type") != "control_response") return false;
+            var Response = Frame.Field("response");
+            if (Response.Text("subtype") != "success") throw new IOException("Claude Code 无法读取上下文明细 " + Response.Text("error"));
+            if (Response.Text("request_id") == "init") await CliWorkbenchProcess.WriteInputAsync(Writer, query + "\n", Token);
+            if (Response.Text("request_id") != "usage") return false;
+            Usage = WorkbenchUsageSamples.ClaudeReport(Response.Field("response"));
+            return true;
+        }, Deadline.Token).ConfigureAwait(false);
+        if (Execution.ExitCode != 0 && Usage is null) throw new IOException("Claude Code 读取上下文失败，退出码 " + Execution.ExitCode);
+        return Usage;
+    }
+
     public Task EnsureDesktopLaunchedAsync(ManagerSettings Settings, string InstanceId, CancellationToken Cancellation)
-        => throw new NotSupportedException("Claude Code 工作台目标仅提供 CLI");
+    {
+        CliWorkbenchJson.RequireInstance(InstanceId, ClaudeWorkbenchProvider.InstanceId);
+        Cancellation.ThrowIfCancellationRequested();
+        ClaudeDesktopDialog.OpenDesktop();
+        return Task.CompletedTask;
+    }
 
     public void Dispose() => Turns.Dispose();
     #endregion

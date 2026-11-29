@@ -67,6 +67,19 @@ public sealed class DshWorkbenchProvider : IWorkbenchProvider
         finally { LaunchGate.Release(); }
     }
 
+    public async Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action, CancellationToken Cancellation)
+    {
+        RequireInstance(Seat.InstanceId);
+        if (Action == eWorkbenchSessionAction.Delete) throw new NotSupportedException("当前 DSH 仅支持归档和恢复，已保留会话");
+        using var Client = await DshDesktopClient.ConnectManagedAsync(Settings.Dsh, Cancellation);
+        string id = RequireSession(Seat);
+        var State = await Client.CallAsync("session/state", new { request = new { sessionId = id } }, Cancellation);
+        if (DshDesktopClient.HasActiveWork(State) || (await Client.QueuedInputIdsAsync(id, Cancellation)).Count != 0)
+            throw new InvalidOperationException("DSH 会话仍在运行");
+        await Client.CallAsync(Action == eWorkbenchSessionAction.Archive ? "workspace/archiveSession" : "workspace/unarchiveSession",
+            new { request = new { sessionId = id } }, Cancellation);
+    }
+
     public async Task<List<WorkbenchExternalSession>> ListExternalSessionsAsync(
         ManagerSettings Settings, string InstanceId, string? CwdFilter, CancellationToken Cancellation)
     {
@@ -111,6 +124,22 @@ public sealed class DshWorkbenchProvider : IWorkbenchProvider
         if (Cwd.Length != 0 && (Session.Cwd.Length == 0 || !ManagerPaths.Same(Session.Cwd, Cwd)))
             throw new InvalidDataException("DSH 创建的会话工作目录与请求不符 请在桌面核对 " + id);
         return new(Session.Id, Session.Title, Session.Cwd, Session.Running, DateTimeOffset.UtcNow);
+    }
+
+    public async Task<WorkbenchContextUsage?> ReadContextDetailsAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, string Cwd,
+        CancellationToken Cancellation)
+    {
+        using var Client = await DshDesktopClient.ConnectManagedAsync(Settings.Dsh, Cancellation);
+        var Projection = await Client.CallAsync("session/projections", new { request = new { sessionId = RequireSession(Seat) } }, Cancellation);
+        var Values = Projection.Field("values");
+        var Pressure = Values.Field("contextPressure");
+        var DetailList = new List<WorkbenchContextDetail>();
+        WorkbenchUsageSamples.AddCounts(DetailList, "占用分类（DSH 估算）", Values.Field("contextBreakdown"),
+            ("systemTokens", "系统提示"), ("toolsTokens", "工具定义"), ("messageTokens", "消息"));
+        var Usage = WorkbenchUsageSamples.FromCounts(WorkbenchUsageSamples.Count(Pressure, "pressureTokens"),
+            WorkbenchUsageSamples.Count(Pressure, "contextWindow"));
+        if (DetailList.Count == 0) return Usage;
+        return (Usage ?? new WorkbenchContextUsage(null, null, null)) with { Details = DetailList };
     }
 
     public async Task<List<WorkbenchTranscriptItem>> LoadHistoryAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, CancellationToken Cancellation)

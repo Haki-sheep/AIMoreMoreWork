@@ -62,8 +62,15 @@ internal sealed class CodexWorkbenchStream(JsonRpcStdioClient Rpc, CliWorkbenchT
         {
             case "thread/tokenUsage/updated" when Data.Text("threadId") == Turn.SessionId:
                 var Tokens = Data.Field("tokenUsage");
-                await Turn.ContextAsync(WorkbenchUsageSamples.FromCounts(WorkbenchUsageSamples.Count(Tokens.Field("last"), "totalTokens"),
-                    WorkbenchUsageSamples.Count(Tokens, "modelContextWindow"))).ConfigureAwait(false);
+                var Last = Tokens.Field("last");
+                if (WorkbenchUsageSamples.FromCounts(WorkbenchUsageSamples.Count(Last, "totalTokens"),
+                    WorkbenchUsageSamples.Count(Tokens, "modelContextWindow")) is { } Usage)
+                {
+                    var DetailList = new List<WorkbenchContextDetail>();
+                    WorkbenchUsageSamples.AddCounts(DetailList, "最近一次请求", Last, ("inputTokens", "输入"),
+                        ("cachedInputTokens", "其中：缓存输入"), ("outputTokens", "输出"), ("reasoningOutputTokens", "其中：推理输出"));
+                    await Turn.ContextAsync(Usage with { Details = DetailList }).ConfigureAwait(false);
+                }
                 break;
             case "turn/plan/updated":
                 await Turn.PlanAsync(Data.Field("plan"), "step").ConfigureAwait(false);

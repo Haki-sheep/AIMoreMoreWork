@@ -54,7 +54,8 @@ public sealed partial class WorkbenchGatewayServer
                     if (!Channel.WorkerSessionCreated || Channel.CreateTitle.Length == 0 || Channel.WorkerThreadId.Length == 0 ||
                         InferProviderKind(Channel.WorkerInstance.Id) is not { } eProvider) continue;
                     var Binding = (eProvider, Channel.WorkerInstance.Id, (string?)Channel.WorkerThreadId);
-                    if (BindingHashList.Contains(Binding)) continue;
+                    if (BindingHashList.Contains(Binding) || Store is WorkbenchSessionStore Db &&
+                        Db.NativeSessionDeleted(eProvider, Channel.WorkerInstance.Id, Channel.WorkerThreadId)) continue;
                     var Workspace = Channel.WorkingDirectory.Length == 0 ? null : WorkspaceList.Find(Item =>
                         ManagerPaths.Same(Item.RootPath, Channel.WorkingDirectory));
                     if (Channel.WorkingDirectory.Length == 0 && Channel.MainThreadId.Length != 0)

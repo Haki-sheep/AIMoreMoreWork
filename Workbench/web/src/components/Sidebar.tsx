@@ -14,7 +14,7 @@ import { errorText } from '../lib/api'
 import type { WorkbenchTheme } from '../lib/theme'
 import { relativeTime } from '../lib/time'
 import { shortcutTitle } from '../lib/shortcuts'
-import { AgentStatusRow, agentStatusLabels, canOpenDesktop } from './AgentStatusRow'
+import { AgentStatusRow, agentStatusLabels } from './AgentStatusRow'
 import { FormationDialog } from './FormationDialog'
 import { formationRoles } from './FormationSeats'
 import { AgentMark, BrandMark, Dialog, ErrorLine, IconButton, seatTarget } from './ui'
@@ -159,7 +159,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
   async function launch(target: WorkbenchAgentTarget) {
     setLaunching((list) => [...list, target.key])
     try {
-      if (canOpenDesktop(target) || (target.capabilities.supportsLaunchDesktop && (target.availability === 'offline' || target.availability === 'unavailable'))) await workbench.api.launch(target)
+      await workbench.api.launch(target)
     } catch (error) {
       workbench.reportError(error)
     } finally {
@@ -249,7 +249,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
         <div id="workbench-agent-list" className="agent-scroll" role="region" aria-label="本机 Agent 列表" hidden={!agentTrayOpen}>
           <div className="agent-refresh"><IconButton label="刷新本机 Agent" disabled={!bootstrapReady || refreshing} onClick={() => void refreshTargets()}><RefreshCw size={13} className={refreshing ? 'spin' : ''} /></IconButton></div>
           {!targets.length && <p className="rail-empty">{bootstrapReady ? '未发现本机 Agent' : '等待发现 Agent'}</p>}
-          {targets.map((target) => <AgentStatusRow key={target.key} target={target} reconnecting={launching.includes(target.key)} reconnect={() => void launch(target)} />)}
+          {targets.map((target) => <AgentStatusRow key={target.key} target={target} launching={launching.includes(target.key)} openDesktop={() => void launch(target)} />)}
         </div>
       </div>
     </aside>
@@ -395,6 +395,7 @@ function EditDialog({ workbench, modal, close }: {
 }) {
   const { type, entry } = modal
   const workspace = entry.kind === 'workspace'
+  const formation = entry.kind === 'group' && workbench.store.getState().groups.some(group => group.id === entry.id && group.formationRunId)
   if (type === 'rename') return <MutationDialog title="重命名会话" close={close} action={async (form) => {
     const title = String(form.get('title')).trim()
     if (!title) throw new Error('请输入会话标题')
@@ -405,7 +406,9 @@ function EditDialog({ workbench, modal, close }: {
     await workbench.deleteEntry(entry)
   }}>
     <p className="dialog-context">{workspace ? <Folder size={16} /> : <MessagesSquare size={16} />}<strong>{entry.title}</strong></p>
-    <p className="muted">{workspace ? '将移除工作区、关闭其中的终端并清除工作台会话记录' : entry.kind === 'group' ? '将永久删除这组工作台会话记录' : '将永久删除此席位的工作台会话记录'}</p>
+    <p className="muted">{workspace ? '将移除工作区、关闭其中的终端并清除工作台会话记录' : formation
+      ? '将永久删除编队、关联的原生会话和工作台记录，包括关联的子会话。此操作无法撤销。'
+      : '将同时永久删除原生会话和工作台记录。Codex 会一并删除关联的子会话，此操作无法撤销。'}</p>
   </MutationDialog>
 }
 

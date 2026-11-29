@@ -347,12 +347,17 @@ function ProcessSteps({ entries, collapse, active, startedAt, workbench, target,
 }
 
 type TurnProps = { entries: TimelineEntry[]; seatId: string; workbench: Workbench; target?: WorkbenchAgentTarget; online: boolean
-  collapse: boolean; typewriter: boolean; active: boolean; revealThrough: number; historical: boolean; editableItemId?: string }
+  collapse: boolean; typewriter: boolean; active: boolean; revealThrough: number; historical: boolean; editableItemId?: string; detachProcess?: boolean }
 
-const TimelineTurn = memo(function TimelineTurn({ entries, seatId, workbench, target, online, collapse, typewriter, active, revealThrough, historical, editableItemId }: TurnProps) {
+function turnProcess(entries: TimelineEntry[]) {
   const answer = finalResponse(entries)
   const process = entries.filter((entry) => isProcess(entry.item) ||
     entry !== answer && entry.item.kind === 'assistantMessage' && !!entry.item.text.trim())
+  return { answer, process }
+}
+
+const TimelineTurn = memo(function TimelineTurn({ entries, seatId, workbench, target, online, collapse, typewriter, active, revealThrough, historical, editableItemId, detachProcess }: TurnProps) {
+  const { answer, process } = turnProcess(entries)
   const processEntries = new Set(process)
   const processAnchor = answer ?? process[0]
   return <div className={`timeline-turn ${historical ? 'timeline-history' : ''}`}>
@@ -360,7 +365,7 @@ const TimelineTurn = memo(function TimelineTurn({ entries, seatId, workbench, ta
       const { item, receipts } = entry
       const showEntry = !processEntries.has(entry) && (item.kind !== 'assistantMessage' || entry === answer)
       const rows = []
-      if (entry === processAnchor && process.length) rows.push(<div className="timeline-entry" key="process">
+      if (entry === processAnchor && process.length && !detachProcess) rows.push(<div className="timeline-entry" key="process">
           <ProcessSteps entries={process} collapse={collapse} active={active && !answer || process.some(({ item }) => inProgress(item))}
             startedAt={entries[0].item.updatedAt} workbench={workbench} target={target} online={online} typewriter={typewriter} revealThrough={revealThrough} />
         </div>)
@@ -377,7 +382,7 @@ const TimelineTurn = memo(function TimelineTurn({ entries, seatId, workbench, ta
 }, (left, right) =>
   left.workbench === right.workbench && left.seatId === right.seatId && left.target === right.target && left.online === right.online &&
   left.collapse === right.collapse && left.typewriter === right.typewriter && left.active === right.active && left.historical === right.historical &&
-  left.editableItemId === right.editableItemId &&
+  left.editableItemId === right.editableItemId && left.detachProcess === right.detachProcess &&
   left.entries.length === right.entries.length && left.entries.every(({ item, receipts }, index) => {
     const next = right.entries[index]
     return item === next.item && receipts.length === next.receipts.length && receipts.every((receipt, i) => receipt === next.receipts[i]) &&
@@ -408,6 +413,10 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
   const latestReceipt = transcript.receipts.at(-1)
   const activeTurn = latestReceipt?.state === 'active' ? latestReceipt.turnId || latest?.turnId : seat.running && latest?.turnId
   const plan = transcript.plan
+  const lastTurn = turns.at(-1)
+  const lastProcess = lastTurn && turnProcess(lastTurn)
+  // 有计划且本轮仍在执行工具时 过程步骤移到计划卡片下方 轮次出现最终回复后归位
+  const detachProcess = !!plan?.steps.length && !!activeTurn && lastTurn?.[0].item.turnId === activeTurn && !lastProcess?.answer && !!lastProcess?.process.length
   const hasContent = turns.length > 0 || unboundFailures.length > 0 || !!plan?.steps.length
 
   useLayoutEffect(() => {
@@ -483,9 +492,13 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
           workbench={workbench} target={target} online={online} collapse={collapseSteps} typewriter={typewriter}
           active={!!activeTurn && entries[0].item.turnId === activeTurn} revealThrough={revealThrough}
           editableItemId={entries.some(({ item }) => item.itemId === editableItemId) ? editableItemId : undefined}
-          historical={index < turns.length - 1 && !entries.some(({ item }) => inProgress(item))} />)}
+          historical={index < turns.length - 1 && !entries.some(({ item }) => inProgress(item))} detachProcess={detachProcess && index === turns.length - 1} />)}
         {unboundFailures.map((receipt) => <Receipt key={`${receipt.seatId}:${receipt.clientRequestId}`} receipt={receipt} routeSeatId={seat.id} workbench={workbench} online={online} />)}
-        {!!plan?.steps.length && <PlanCard key={plan.turnId} steps={plan.steps} title="计划" />}
+        {!!plan?.steps.length && <PlanCard key={plan.turnId} steps={plan.steps} title="计划" live={!!activeTurn} />}
+        {detachProcess && lastTurn && lastProcess && <div className="plan-activity">
+          <ProcessSteps key={`activity:${activeTurn}`} entries={lastProcess.process} collapse={collapseSteps} active startedAt={lastTurn[0].item.updatedAt}
+            workbench={workbench} target={target} online={online} typewriter={typewriter} revealThrough={revealThrough} />
+        </div>}
       </div>}
     </div>
     {away && hasContent && <div className="timeline-return"><button type="button" onClick={returnToBottom}>回到底部<ArrowDown size={14} /></button></div>}

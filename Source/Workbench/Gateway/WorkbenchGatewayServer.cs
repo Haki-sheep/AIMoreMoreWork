@@ -406,7 +406,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 break;
             case ["groups", var GroupId] when Method == "DELETE":
                 await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
-                try { DeleteGroup(GroupId); }
+                try { await DeleteGroupWithSessionsAsync(GroupId, Cancellation); }
                 finally { FormationGate.Release(); }
                 Result = null;
                 break;
@@ -416,6 +416,14 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 break;
             case ["seats", var SeatId, "history"] when Method == "GET":
                 Result = await ReadSeatHistoryAsync(SeatId, Cancellation).ConfigureAwait(false);
+                break;
+            case ["seats", var SeatId, "context-usage"] when Method == "GET":
+                var ContextSeat = RequireSeat(SeatId);
+                var ContextUsage = ContextSeat.ExternalSessionId is not { Length: > 0 } ? null :
+                    await RequireProvider(ContextSeat.Provider).ReadContextDetailsAsync(LoadSettings(), ContextSeat,
+                        RequireWorkspace(ContextSeat.WorkspaceId).RootPath, Cancellation).ConfigureAwait(false);
+                if (!SameNativeBinding(RequireSeat(SeatId), ContextSeat)) throw Conflict("会话绑定已改变 请刷新上下文");
+                Result = new { usage = ContextUsage };
                 break;
             case ["seats", var SeatId, "subagents"] when Method == "GET":
                 Result = BuildSeatSubagents(SeatId);
@@ -429,7 +437,12 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 break;
             case ["seats", var SeatId] when Method == "DELETE":
                 await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
-                try { DeleteSeat(SeatId); }
+                try
+                {
+                    var Seat = RequireSeat(SeatId);
+                    if (RequireGroup(Seat.GroupId).FormationRunId is not null) throw Conflict("此席位关联原生编队，请从编队入口操作");
+                    await ApplySeatLifecycleAsync([Seat], eWorkbenchSessionAction.Delete, () => DeleteSeat(SeatId), Cancellation);
+                }
                 finally { FormationGate.Release(); }
                 Result = null;
                 break;
@@ -865,6 +878,12 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             bool archived = Flag(Body, "archived", Group.Archived);
             if (Group.FormationRunId is { } RunId && Field(Body, "archived").ValueKind != JsonValueKind.Undefined)
                 archived = (await ApplyFormationActionCoreAsync(RunId, archived ? "archive" : "unarchive", Cancellation).ConfigureAwait(false)).Archived;
+            else if (Field(Body, "archived").ValueKind != JsonValueKind.Undefined)
+            {
+                await ApplySeatLifecycleAsync(Store.ListSeats(Group.Id), archived ? eWorkbenchSessionAction.Archive : eWorkbenchSessionAction.Restore,
+                    () => Store.SaveGroup(RequireGroup(Group.Id) with { Title = Title, Archived = archived, UpdatedAt = DateTimeOffset.UtcNow }), Cancellation);
+                return RequireGroup(Group.Id);
+            }
             lock (SeatGate)
                 return Store.SaveGroup(RequireGroup(GroupId) with { Title = Title, Archived = archived, UpdatedAt = DateTimeOffset.UtcNow });
         }
@@ -1026,6 +1045,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
 
     private void RequireSeatWritable(WorkbenchSeatSession Seat, WorkbenchThreadGroup Group)
     {
+        if (LifecycleSeatHashList.Contains(Seat.Id)) throw Conflict("正在同步原生会话状态");
         if (RenamingSeatHashList.Contains(Seat.Id)) throw Conflict("此席位正在同步原生标题");
         if (TurnDict.ContainsKey(Seat.Id) || Seat.Running) throw Conflict("此席位已有进行中的轮次");
         if (Group.Archived) throw Conflict("此会话组已归档");
@@ -1554,8 +1574,12 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         switch (EventType)
         {
             case WorkbenchEventTypes.ContextUpdated:
-                Store.SaveContextUsage(SeatId, Payload.Deserialize<WorkbenchContextUsage>(WorkbenchWireJson.Options));
-                return Payload;
+                var Sample = Payload.Deserialize<WorkbenchContextUsage>(WorkbenchWireJson.Options) ?? throw new InvalidDataException("上下文采样为空");
+                if (Sample.UsedTokens is null && Sample.UsedPercentage is null && Sample.Details?.Count > 0 &&
+                    Store.ReadContextUsage(SeatId) is { } PreviousUsage)
+                    Sample = PreviousUsage with { Details = Sample.Details };
+                Store.SaveContextUsage(SeatId, Sample);
+                return WorkbenchWireJson.ToElement(Sample);
             case WorkbenchEventTypes.PlanUpdated:
                 var Plan = Payload.Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options) ?? throw new InvalidDataException("供应商计划为空");
                 return SavePlan(SeatId, Plan with { TurnId = TurnId });

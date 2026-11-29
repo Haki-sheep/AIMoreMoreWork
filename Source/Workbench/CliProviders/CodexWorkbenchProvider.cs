@@ -85,6 +85,38 @@ public sealed class CodexWorkbenchProvider : IWorkbenchProvider
     }
 
     #region Sessions
+    public async Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action, CancellationToken Cancellation)
+    {
+        var Profile = RequireProfile(Settings, Seat.InstanceId);
+        string id = WorkbenchSessionFiles.Id(Seat);
+        long? NativeArchiveFlag()
+        {
+            using var Db = ConversationDatabase.Open(Path.Combine(RequireHome(Profile), "state_5.sqlite"), true);
+            using var Query = Db.CreateCommand();
+            Query.CommandText = "SELECT archived FROM threads WHERE id=$id";
+            Query.Parameters.AddWithValue("$id", id);
+            return Query.ExecuteScalar() as long?;
+        }
+        long? flag = NativeArchiveFlag();
+        if (Action == eWorkbenchSessionAction.Delete)
+        {
+            if (flag is null) return;
+            await DesktopRelayBridge.CallLifecycleAsync(Profile, id, "delete_thread", new { threadId = id, hostId = "local", source = "codex" }, Cancellation);
+            if (NativeArchiveFlag() is not null) throw new IOException("Codex 尚未确认永久删除 请稍后重试");
+            return;
+        }
+        bool archive = Action == eWorkbenchSessionAction.Archive;
+        if (flag == (archive ? 1L : 0L)) return;
+        if (InstanceService.Find(Profile, InstanceService.ListRunning()) is not null)
+        {
+            await DesktopRelayBridge.CallLifecycleAsync(Profile, id, "set_thread_archived",
+                new { threadId = id, hostId = "local", source = "codex", archived = archive }, Cancellation);
+            return;
+        }
+        var Connection = await ConnectAsync(Profile, Cancellation);
+        await Connection.Rpc.RequestAsync(archive ? "thread/archive" : "thread/unarchive", new { threadId = id }, Cancellation, RpcTimeout);
+    }
+
     public async Task<List<WorkbenchAgentTarget>> ProbeTargetsAsync(ManagerSettings Settings, CancellationToken Cancellation)
     {
         var TaskList = Settings.InstanceList.Select(async Profile =>

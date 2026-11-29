@@ -84,7 +84,7 @@ internal static partial class WorkbenchTests
                             Send @{id=$rpc.id;result=@{turn=@{id=$turnId;status='inProgress'}}}
                             switch ($data.input[0].text) {
                                 { $_ -in @('complete', 'show plan card') } {
-                                    Send @{method='thread/tokenUsage/updated';params=@{threadId=$threadId;turnId=$turnId;tokenUsage=@{total=@{totalTokens=900000};last=@{totalTokens=426000};modelContextWindow=1000000}}}
+                                    Send @{method='thread/tokenUsage/updated';params=@{threadId=$threadId;turnId=$turnId;tokenUsage=@{total=@{totalTokens=900000};last=@{totalTokens=426000;inputTokens=420000;cachedInputTokens=200000;outputTokens=6000;reasoningOutputTokens=900};modelContextWindow=1000000}}}
                                     $plan = @(@{step='Inspect project';status='inProgress'}, @{step='Run tests';status='pending'})
                                     Send @{method='turn/plan/updated';params=@{threadId=$threadId;turnId=$turnId;explanation=$null;plan=$plan}}
                                     $plan[0].status = 'completed'
@@ -299,6 +299,10 @@ internal static partial class WorkbenchTests
             Check(PlanHistory.GetProperty("contextUsage").GetProperty("usedTokens").GetInt64() == 426000 &&
                 PlanHistory.GetProperty("contextUsage").GetProperty("windowTokens").GetInt64() == 1000000,
                 "context meter uses the latest native sample instead of accumulated usage");
+            var DetailList = PlanHistory.GetProperty("contextUsage").GetProperty("details").EnumerateArray().ToList();
+            Check(DetailList.All(Row => Row.GetProperty("group").GetString() == "最近一次请求") &&
+                DetailList.Select(Row => Row.GetProperty("tokens").GetInt64()).SequenceEqual(new long[] { 420000, 200000, 6000, 900 }),
+                "history preserves input and output counts with their native cache and reasoning subsets");
             Check(PlanHistory.GetProperty("plan").GetProperty("steps")[1].GetProperty("text").GetString() == "Run tests",
                 "history snapshots return the latest plan after the round finishes");
             using (var Ws = new ClientWebSocket())

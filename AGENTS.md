@@ -1,4 +1,4 @@
-# MmCodexMgr / AIMoreMoreWork 项目规则
+# MieDeck / AIMoreMoreWork 项目规则
 
 - 用户要求首次部署或初始化 MieDeck 时，按 [首次部署流程](docs/首次部署.md) 执行
 

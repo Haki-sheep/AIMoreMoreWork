@@ -45,6 +45,15 @@ internal sealed class CursorWorkbenchAcpStream
             await ReadUpdateAsync(Message.Params.Field("update")).ConfigureAwait(false);
     }
 
+    public Task ReportPromptUsageAsync(JsonElement Result)
+    {
+        var DetailList = new List<WorkbenchContextDetail>();
+        WorkbenchUsageSamples.AddCounts(DetailList, "本轮用量", Result.Field("usage"), ("inputTokens", "输入"),
+            ("cachedReadTokens", "缓存读取"), ("cachedWriteTokens", "缓存写入"), ("outputTokens", "输出"),
+            ("thoughtTokens", "推理"), ("totalTokens", "本轮合计"));
+        return DetailList.Count == 0 || Turn is null ? Task.CompletedTask : Turn.ContextAsync(new(null, null, null, DetailList));
+    }
+
     public async Task ReadUpdateAsync(JsonElement Update)
     {
         switch (Update.Text("sessionUpdate"))

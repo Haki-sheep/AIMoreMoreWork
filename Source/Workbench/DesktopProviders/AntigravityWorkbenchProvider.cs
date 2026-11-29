@@ -5,6 +5,12 @@ namespace CodexInstanceManager.Workbench;
 
 public sealed class AntigravityWorkbenchProvider : IWorkbenchProvider
 {
+    public Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action, CancellationToken Cancellation)
+    {
+        RequireInstance(Seat.InstanceId);
+        return AntigravitySessionLifecycle.ApplyAsync(Seat, Action, Cancellation);
+    }
+
     private static readonly WorkbenchProviderCapabilities Capabilities = new(
         eWorkbenchStreamMode.Snapshot, true, false, true, false, false, true, "本机未归档 Cascade 会话", true);
     private readonly ConcurrentDictionary<string, AntigravityTurn> ActiveTurnDict = new(StringComparer.Ordinal);
@@ -186,7 +192,7 @@ public sealed class AntigravityWorkbenchProvider : IWorkbenchProvider
                     ContentList.Add(new { type = "image", data = await Attachment.ReadBase64Async(Turn.Token), mimeType = Attachment.MimeType });
                 var Stream = Cli.Stream(Turn, CliTurns);
                 var eState = await Cli.PromptAsync(id, Request.Cwd, ContentList, Request.Model, Request.Thinking,
-                    Turn.StartedAsync, Message => Stream.ReadAsync(Message, Turn.Token), Turn.Token);
+                    Turn.StartedAsync, Message => Stream.ReadAsync(Message, Turn.Token), Turn.Token, Stream.ReportPromptUsageAsync);
                 await Stream.FinishChunkAsync();
                 return eState;
             }, Cancellation);

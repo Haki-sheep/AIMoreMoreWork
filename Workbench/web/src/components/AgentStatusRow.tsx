@@ -45,11 +45,7 @@ export function QuotaDetails({ quota }: { quota: WorkbenchTargetQuota }) {
   </div>
 }
 
-export function canOpenDesktop(target: WorkbenchAgentTarget) {
-  return target.capabilities.supportsLaunchDesktop && (target.provider === 'antigravity' || target.provider === 'dsh')
-}
-
-export function AgentStatusRow({ target, reconnect, reconnecting }: { target: WorkbenchAgentTarget; reconnect: () => void; reconnecting: boolean }) {
+export function AgentStatusRow({ target, openDesktop, launching }: { target: WorkbenchAgentTarget; openDesktop: () => void; launching: boolean }) {
   const [quotaOpen, setQuotaOpen] = useState(false)
   const quota = target.quota
   const content = <>
@@ -66,7 +62,7 @@ export function AgentStatusRow({ target, reconnect, reconnecting }: { target: Wo
       {quota ? <button type="button" className="agent-identity" aria-label={`${target.displayName} 额度明细`} aria-expanded={quotaOpen} onClick={() => setQuotaOpen(!quotaOpen)}>
         {content}<ChevronDown size={11} className="quota-chevron" />
       </button> : <div className="agent-identity">{content}</div>}
-      {(canOpenDesktop(target) || target.availability !== 'ready') && <IconButton label={`${canOpenDesktop(target) ? '打开' : '重连'} ${target.displayName}`} disabled={reconnecting} onClick={reconnect}><ArrowUpRight size={15} /></IconButton>}
+      <IconButton label={`打开 ${target.displayName}`} disabled={launching || !target.capabilities.supportsLaunchDesktop} onClick={openDesktop}><ArrowUpRight size={15} /></IconButton>
     </div>
     {quota && quotaOpen && <QuotaDetails quota={quota} />}
   </div>

@@ -16,6 +16,7 @@ public sealed class CursorWorkbenchProvider : IWorkbenchProvider, IWorkbenchForm
     private readonly Dictionary<EndpointKey, Task<CursorWorkbenchEndpoint>> EndpointDict = new();
     private readonly ConcurrentDictionary<string, WorkbenchExternalSession> SessionDict = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> EmptySessionDict = new(StringComparer.Ordinal);
+
     private readonly CancellationTokenSource Lifetime = new();
     private readonly CliWorkbenchTurns Turns = new();
     private readonly object Gate = new();
@@ -34,6 +35,24 @@ public sealed class CursorWorkbenchProvider : IWorkbenchProvider, IWorkbenchForm
     }
 
     #region Sessions
+    public async Task ApplySessionLifecycleAsync(ManagerSettings Settings, WorkbenchSeatSession Seat, eWorkbenchSessionAction Action, CancellationToken Cancellation)
+    {
+        Cancellation.ThrowIfCancellationRequested();
+        CliWorkbenchJson.RequireInstance(Seat.InstanceId, InstanceId);
+        string id = WorkbenchSessionFiles.Id(Seat);
+        List<Task<CursorWorkbenchEndpoint>> EndpointList;
+        lock (Gate)
+        {
+            var KeyList = EndpointDict.Keys.Where(Key => Key.SessionId == id).ToList();
+            EndpointList = KeyList.Select(Key => EndpointDict[Key]).ToList();
+            foreach (var Key in KeyList) EndpointDict.Remove(Key);
+        }
+        foreach (var Endpoint in EndpointList) (await Endpoint).Dispose();
+        WorkbenchSessionFiles.ApplyCli(InstanceId, id, Action);
+        SessionDict.TryRemove(id, out _);
+        EmptySessionDict.TryRemove(id, out _);
+    }
+
     public async Task<List<WorkbenchAgentTarget>> ProbeTargetsAsync(ManagerSettings Settings, CancellationToken Cancellation)
     {
         var eAvailability = eWorkbenchAvailability.Ready;
@@ -66,7 +85,7 @@ public sealed class CursorWorkbenchProvider : IWorkbenchProvider, IWorkbenchForm
         if (!Models.HasDirectory && Endpoint is not null) detail += " · Cursor 模型目录不可用";
         var Capabilities = new WorkbenchProviderCapabilities(eWorkbenchStreamMode.Delta, Endpoint is not null, acp,
             Endpoint is not null, Endpoint is not null && (CanSelectModel(Endpoint) || Models.HasDirectory), Models.ThinkingList.Count > 0,
-            history, history ? "acp-session-load" : "workbench-stored-items", false,
+            history, history ? "acp-session-load" : "workbench-stored-items", true,
             SupportsImages: Endpoint?.CanSendImages == true, SupportsPermissionMode: supportsPermissionMode,
             PermissionModeDescriptions: supportsPermissionMode ? DescribePermissionModes() : null);
         var Quota = QuotaTask is null ? null : await QuotaTask.ConfigureAwait(false);
@@ -377,6 +396,7 @@ public sealed class CursorWorkbenchProvider : IWorkbenchProvider, IWorkbenchForm
             var Result = await Prompt.ConfigureAwait(false);
             Subscription.Dispose();
             await Pump.ConfigureAwait(false);
+            await Stream.ReportPromptUsageAsync(Result).ConfigureAwait(false);
             if (Result.Text("stopReason") == "end_turn") await Stream.FinishChunkAsync().ConfigureAwait(false);
             return Result.RequiredText("stopReason") switch
             {
@@ -443,7 +463,12 @@ public sealed class CursorWorkbenchProvider : IWorkbenchProvider, IWorkbenchForm
         => Turns.RespondAsync(Seat, ApprovalId, Decision, Cancellation);
 
     public Task EnsureDesktopLaunchedAsync(ManagerSettings Settings, string InstanceId, CancellationToken Cancellation)
-        => throw new NotSupportedException("Cursor 工作台目标仅提供 CLI");
+    {
+        CliWorkbenchJson.RequireInstance(InstanceId, CursorWorkbenchProvider.InstanceId);
+        Cancellation.ThrowIfCancellationRequested();
+        DesktopAppLauncher.Open("Cursor", "Cursor", _ => true);
+        return Task.CompletedTask;
+    }
     #endregion
 
     #region Connection

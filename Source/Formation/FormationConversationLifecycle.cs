@@ -1,4 +1,5 @@
 using System.Text.Json;
+using CodexInstanceManager.Workbench;
 
 namespace CodexInstanceManager;
 
@@ -14,10 +15,11 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
             if (Group.Key == DshRelayRunner.InstanceId) ResultList.AddRange(await ReadDshAsync(TargetList, Cancellation));
             else if (Group.Key == AntigravityRelayRunner.InstanceId) ResultList.AddRange(await ReadAntigravityAsync(TargetList, Cancellation));
             else if (Group.Key is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId)
-                ResultList.AddRange(TargetList.Select(Item => new FormationConversation
+                ResultList.AddRange(TargetList.Select(Item =>
                 {
-                    InstanceId = Item.InstanceId, SessionId = Item.SessionId, Title = Item.Title,
-                    Detail = "当前 CLI 没有已验证的单会话原生归档或删除入口 请先在对应 Agent 处理"
+                    var State = WorkbenchSessionFiles.CliState(Item.InstanceId, Item.SessionId);
+                    return new FormationConversation { InstanceId = Item.InstanceId, SessionId = Item.SessionId, Title = Item.Title,
+                        Exists = State.Exists, Archived = State.Archived, CanArchive = true, CanDelete = true };
                 }));
             else ResultList.AddRange(await ReadCodexAsync(TargetList, Cancellation));
         }
@@ -29,7 +31,7 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
         if (!Conversation.CanStop) throw new NotSupportedException("无法停止会话 " + Conversation.Title);
         if (Conversation.InstanceId == DshRelayRunner.InstanceId)
         {
-            using var Client = await DshDesktopClient.ConnectAsync(LoadSettings().Dsh, Cancellation);
+            using var Client = await DshDesktopClient.ConnectManagedAsync(LoadSettings().Dsh, Cancellation);
             await Client.StopSessionAsync(Conversation.SessionId, Cancellation);
         }
         else if (Conversation.InstanceId == AntigravityRelayRunner.InstanceId)
@@ -43,9 +45,11 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
     public async Task SetArchivedAsync(FormationConversation Conversation, bool Archived, CancellationToken Cancellation)
     {
         if (!Conversation.CanArchive) throw new NotSupportedException(Conversation.Detail);
-        if (Conversation.InstanceId == DshRelayRunner.InstanceId)
+        if (Conversation.InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId)
+            WorkbenchSessionFiles.ApplyCli(Conversation.InstanceId, Conversation.SessionId, Archived ? eWorkbenchSessionAction.Archive : eWorkbenchSessionAction.Restore);
+        else if (Conversation.InstanceId == DshRelayRunner.InstanceId)
         {
-            using var Client = await DshDesktopClient.ConnectAsync(LoadSettings().Dsh, Cancellation);
+            using var Client = await DshDesktopClient.ConnectManagedAsync(LoadSettings().Dsh, Cancellation);
             await Client.CallAsync(Archived ? "workspace/archiveSession" : "workspace/unarchiveSession", new { request = new { sessionId = Conversation.SessionId } }, Cancellation);
         }
         else if (Conversation.InstanceId == AntigravityRelayRunner.InstanceId)
@@ -60,7 +64,9 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
     public async Task DeleteAsync(FormationConversation Conversation, CancellationToken Cancellation)
     {
         if (!Conversation.CanDelete) throw new NotSupportedException(Conversation.Detail);
-        if (Conversation.InstanceId == AntigravityRelayRunner.InstanceId)
+        if (Conversation.InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId)
+            WorkbenchSessionFiles.ApplyCli(Conversation.InstanceId, Conversation.SessionId, eWorkbenchSessionAction.Delete);
+        else if (Conversation.InstanceId == AntigravityRelayRunner.InstanceId)
         {
             using var Client = AntigravityDesktopClient.Connect();
             await Client.CallAsync("DeleteCascadeTrajectory", new { cascadeId = Conversation.SessionId }, Cancellation);
@@ -76,7 +82,7 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
     #region Desktop state
     private async Task<List<FormationConversation>> ReadDshAsync(List<FormationConversation> TargetList, CancellationToken Cancellation)
     {
-        using var Client = await DshDesktopClient.ConnectAsync(LoadSettings().Dsh, Cancellation);
+        using var Client = await DshDesktopClient.ConnectManagedAsync(LoadSettings().Dsh, Cancellation);
         using var Workspace = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(Client.Connection.HomePath, "storages", "workspace.json")));
         var ArchivedHashList = Workspace.RootElement.GetProperty("global").GetProperty("archivedSessionIds").EnumerateArray().Select(Item => Item.GetString()!).ToHashSet();
         var Rows = await Client.CallAsync("session/list", new { _request = new { } }, Cancellation);
