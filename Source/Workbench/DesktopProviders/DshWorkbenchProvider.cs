@@ -143,6 +143,8 @@ public sealed class DshWorkbenchProvider : IWorkbenchProvider
             using var Client = await DshDesktopClient.ConnectManagedAsync(Settings.Dsh, Cancellation);
             var Page = await Client.HistoryAsync(sessionId, Cancellation);
             var EventList = DshWorkbenchHistory.PageEvents(Page);
+            var LastContext = EventList.LastOrDefault(Event => Event.Text("type") == "request/context");
+            Turn.ContextWindow = WorkbenchUsageSamples.Count(LastContext.Field("data"), "contextWindow");
             Turn.Cursor = EventList.Count == 0 ? -1 : DshWorkbenchHistory.Sequence(EventList[^1]);
             using var Observation = CancellationTokenSource.CreateLinkedTokenSource(Cancellation, Turn.ConfirmedCancellation);
             Exception? FollowError = null;

@@ -58,6 +58,7 @@ export type WorkbenchEventType =
   | "item.upsert"
   | "tool.update"
   | "plan.updated"
+  | "context.updated"
   | "approval.requested"
   | "approval.resolved"
   | "turn.started"
@@ -511,6 +512,13 @@ export interface WorkbenchHistoryResponse {
   watermarkSeq: number;
   deliveryUnknownPending: boolean;
   plan?: WorkbenchPlan;
+  contextUsage?: WorkbenchContextUsage | null;
+}
+
+export interface WorkbenchContextUsage {
+  usedTokens?: number | null;
+  windowTokens?: number | null;
+  usedPercentage?: number | null;
 }
 
 export type WorkbenchPlanStepStatus = "pending" | "in_progress" | "completed";

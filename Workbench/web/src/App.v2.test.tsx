@@ -56,6 +56,30 @@ function sidebar() {
   return within(screen.getByRole('complementary', { name: '工作区与会话' }))
 }
 
+it('shows context in the default inspector tab and follows the selected seat and latest reported window', async () => {
+  vi.stubGlobal('WebSocket', TestSocket)
+  const workbench = createWorkbench({ ...createApi('test'), bootstrap: async () => bootstrap,
+    gitStatus: async () => ({ workspaceId: workspace.id, rootPath: workspace.rootPath, isGitRepository: false,
+      isEmptyRepo: false, branch: '', headSha: '', fileList: [] }) }, () => 'ws://127.0.0.1/ws/v1')
+  render(<App workbench={workbench} />)
+  const socket = TestSocket.connections[0]
+  await act(async () => socket.open())
+  fireEvent.click(screen.getByRole('button', { name: 'Git Diff' }))
+  const meter = within(await screen.findByRole('region', { name: '上下文' }))
+  expect(meter.getByText('暂无数据')).toBeTruthy()
+  act(() => socket.receive({ type: 'seat.event', event: event(1, 'context.updated',
+    { usedTokens: 426000, windowTokens: 1000000, usedPercentage: 42.6 }, '') }))
+  expect(meter.getByText('426K / 1M tokens')).toBeTruthy()
+  expect(meter.getByText('43%')).toBeTruthy()
+  fireEvent.click(screen.getByRole('tab', { name: '会话' }))
+  act(() => socket.receive({ type: 'seat.snapshot', seat, items: [], receipts: [], watermarkSeq: 2,
+    deliveryUnknownPending: false, contextUsage: { usedPercentage: 7 } }))
+  expect(meter.getByRole('progressbar')).toHaveProperty('value', 7)
+  act(() => workbench.selectSeat(otherSeat.id))
+  expect(meter.getByText('暂无数据')).toBeTruthy()
+  expect(meter.queryByRole('progressbar')).toBeNull()
+})
+
 it('renders the latest plan above the composer and isolates snapshots and updates by seat', async () => {
   vi.stubGlobal('WebSocket', TestSocket)
   const workbench = createWorkbench({ ...createApi('test'), bootstrap: async () => bootstrap }, () => 'ws://127.0.0.1/ws/v1')

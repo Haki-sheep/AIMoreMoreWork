@@ -90,6 +90,8 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
                 seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(seat_id, item_id));
             CREATE TABLE IF NOT EXISTS seat_plans(
                 seat_id TEXT PRIMARY KEY REFERENCES seats(id) ON DELETE CASCADE, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS seat_context_usage(
+                seat_id TEXT PRIMARY KEY REFERENCES seats(id) ON DELETE CASCADE, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS command_receipts(
                 seat_id TEXT NOT NULL REFERENCES seats(id) ON DELETE CASCADE, client_request_id TEXT NOT NULL,
                 seq INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(seat_id, client_request_id));
@@ -265,6 +267,16 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
 
     public WorkbenchPlan? ReadPlan(string SeatId) =>
         Query<WorkbenchPlan>("SELECT data FROM seat_plans WHERE seat_id=$seat", ("$seat", SeatId)).SingleOrDefault();
+
+    public WorkbenchContextUsage? ReadContextUsage(string SeatId) =>
+        Query<WorkbenchContextUsage>("SELECT data FROM seat_context_usage WHERE seat_id=$seat", ("$seat", SeatId)).SingleOrDefault();
+
+    public void SaveContextUsage(string SeatId, WorkbenchContextUsage? Usage)
+    {
+        if (Usage is null) Execute("DELETE FROM seat_context_usage WHERE seat_id=$seat", ("$seat", SeatId));
+        else Execute("INSERT INTO seat_context_usage(seat_id,data) VALUES($seat,$data) ON CONFLICT(seat_id) DO UPDATE SET data=excluded.data",
+            ("$seat", SeatId), ("$data", Serialize(Usage)));
+    }
 
     public void SavePlan(string SeatId, WorkbenchPlan? Plan)
     {

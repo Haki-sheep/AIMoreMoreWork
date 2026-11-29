@@ -203,6 +203,8 @@ public interface IWorkbenchSessionStore : IDisposable
     WorkbenchTranscriptItem UpsertItem(WorkbenchTranscriptItem Item);
 
     WorkbenchPlan? ReadPlan(string SeatId);
+    WorkbenchContextUsage? ReadContextUsage(string SeatId);
+    void SaveContextUsage(string SeatId, WorkbenchContextUsage? Usage);
     void SavePlan(string SeatId, WorkbenchPlan? Plan);
 
     WorkbenchCommandReceipt? FindReceipt(string SeatId, string ClientRequestId);

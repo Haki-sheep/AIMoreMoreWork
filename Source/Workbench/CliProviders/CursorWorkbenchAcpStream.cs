@@ -41,7 +41,7 @@ internal sealed class CursorWorkbenchAcpStream
             if (Message.Method == "session/request_permission") await ReadPermissionAsync(Message, Cancellation).ConfigureAwait(false);
             else await Rpc!.RejectAsync(Message.Id, -32601, "Unsupported ACP client request " + Message.Method, Cancellation).ConfigureAwait(false);
         }
-        else if (Message.Method == "session/update")
+        else if (Message.Method == "session/update" && Message.Params.Text("sessionId") == SessionId)
             await ReadUpdateAsync(Message.Params.Field("update")).ConfigureAwait(false);
     }
 
@@ -49,6 +49,10 @@ internal sealed class CursorWorkbenchAcpStream
     {
         switch (Update.Text("sessionUpdate"))
         {
+            case "usage_update" when Turn is not null:
+                await Turn.ContextAsync(WorkbenchUsageSamples.FromCounts(WorkbenchUsageSamples.Count(Update, "used"),
+                    WorkbenchUsageSamples.Count(Update, "size"))).ConfigureAwait(false);
+                break;
             case "plan" when Turn is not null:
                 await Turn.PlanAsync(Update.Field("entries"), "content").ConfigureAwait(false);
                 break;

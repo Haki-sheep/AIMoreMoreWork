@@ -26,6 +26,7 @@ internal sealed class DshWorkbenchTurn(WorkbenchSendRequest SendRequest, Func<Wo
     private volatile bool cancellationAccepted;
     private volatile bool removedFromQueue;
     public long Cursor { get; set; }
+    public long? ContextWindow { get; set; }
     public bool PromptSent { get; set; }
     public bool CancellationAccepted => cancellationAccepted;
     public bool RemovedFromQueue => removedFromQueue;
@@ -61,6 +62,7 @@ internal sealed class DshWorkbenchTurn(WorkbenchSendRequest SendRequest, Func<Wo
         if (seq <= Cursor) return null;
         string type = Event.GetProperty("type").GetString()!;
         var Data = Event.GetProperty("data");
+        if (type == "request/context") ContextWindow = WorkbenchUsageSamples.Count(Data, "contextWindow");
         int? turn = DshWorkbenchHistory.NativeTurn(Data);
         if (type is "approval/asked" or "approval/decided") turn ??= CurrentNativeTurn;
 
@@ -89,6 +91,12 @@ internal sealed class DshWorkbenchTurn(WorkbenchSendRequest SendRequest, Func<Wo
 
         if (NativeTurn.HasValue && turn == NativeTurn)
         {
+            if (type == "assistant/message")
+            {
+                long? used = WorkbenchUsageSamples.PromptTokens(Data.Field("usage"), "inputTokens", "cacheReadTokens", "cacheWriteTokens");
+                if (WorkbenchUsageSamples.FromCounts(used, ContextWindow) is { } Usage)
+                    await EmitAsync("", WorkbenchEventTypes.ContextUpdated, Usage);
+            }
             if (type != "user/message")
                 foreach (var Item in DshWorkbenchHistory.Items(Event, Request.SeatId, Id, FindItem, ApprovalItemIdDict))
                     await PublishAsync(Item);

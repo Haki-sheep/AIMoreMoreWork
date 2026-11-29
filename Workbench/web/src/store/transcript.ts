@@ -10,6 +10,7 @@ export interface Transcript {
   snapshotVersion?: number
   deliveryUnknownPending?: boolean
   plan?: WorkbenchPlan
+  contextUsage?: WorkbenchHistoryResponse['contextUsage']
   items: WorkbenchTranscriptItem[]
   receipts: WorkbenchCommandReceipt[]
   pending: Record<number, WorkbenchEventEnvelope>
@@ -60,6 +61,9 @@ function applyEvent(transcript: Transcript, event: WorkbenchEventEnvelope): Tran
   }
 
   switch (eventType) {
+    case 'context.updated':
+      next.contextUsage = payload as WorkbenchHistoryResponse['contextUsage']
+      break
     case 'plan.updated': {
       const plan = payload as unknown as WorkbenchPlan
       next.plan = plan.steps.length ? plan : undefined
@@ -179,7 +183,8 @@ export function mergeSnapshot(transcript: Transcript, snapshot: WorkbenchHistory
     .reduce(upsertReceipt, snapshot.receipts)
   return drain({
     ready: true, lastSeq: snapshot.watermarkSeq, snapshotWatermark: snapshot.watermarkSeq, snapshotVersion: (transcript.snapshotVersion ?? 0) + 1,
-    deliveryUnknownPending: snapshot.deliveryUnknownPending, plan: snapshot.plan, items: snapshot.items.map(limitToolOutput), receipts,
+    deliveryUnknownPending: snapshot.deliveryUnknownPending, plan: snapshot.plan, contextUsage: snapshot.contextUsage,
+    items: snapshot.items.map(limitToolOutput), receipts,
     pending, seatUpdate: snapshot.seat, running: snapshot.seat.running,
     turnBoundarySeq: transcript.turnBoundarySeq, turnEndedSeq: transcript.turnEndedSeq,
   })

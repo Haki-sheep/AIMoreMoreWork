@@ -33,6 +33,9 @@ internal sealed class CliWorkbenchTurn
 
     public Task StartedAsync() => EmitAsync(WorkbenchEventTypes.TurnStarted, "", new { clientRequestId = Request.ClientRequestId });
 
+    public Task ContextAsync(WorkbenchContextUsage? Usage) =>
+        Usage is null ? Task.CompletedTask : EmitAsync(WorkbenchEventTypes.ContextUpdated, "", Usage);
+
     public Task PlanAsync(JsonElement Entries, string TextField)
     {
         var StepList = WorkbenchPlans.ReadSteps(Entries, TextField);

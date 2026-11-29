@@ -96,5 +96,5 @@ internal class DesktopWorkbenchTurn(WorkbenchSendRequest SendRequest, Func<Workb
         return new(Id, Request.SeatId, Id, State, ErrorMessage, 0, DateTimeOffset.UtcNow);
     }
 
-    private Task EmitAsync(string ItemId, string EventType, object Payload) => OnEvent(new(Id, ItemId, EventType, Payload));
+    protected Task EmitAsync(string ItemId, string EventType, object Payload) => OnEvent(new(Id, ItemId, EventType, Payload));
 }

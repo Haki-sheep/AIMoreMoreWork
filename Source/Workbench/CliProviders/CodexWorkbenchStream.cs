@@ -60,6 +60,11 @@ internal sealed class CodexWorkbenchStream(JsonRpcStdioClient Rpc, CliWorkbenchT
         }
         switch (Message.Method)
         {
+            case "thread/tokenUsage/updated" when Data.Text("threadId") == Turn.SessionId:
+                var Tokens = Data.Field("tokenUsage");
+                await Turn.ContextAsync(WorkbenchUsageSamples.FromCounts(WorkbenchUsageSamples.Count(Tokens.Field("last"), "totalTokens"),
+                    WorkbenchUsageSamples.Count(Tokens, "modelContextWindow"))).ConfigureAwait(false);
+                break;
             case "turn/plan/updated":
                 await Turn.PlanAsync(Data.Field("plan"), "step").ConfigureAwait(false);
                 break;

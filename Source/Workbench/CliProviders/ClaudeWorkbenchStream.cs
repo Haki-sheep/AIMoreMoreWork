@@ -14,6 +14,8 @@ internal sealed class ClaudeWorkbenchStream(CliWorkbenchTurn Turn)
     private readonly HashSet<string> SnapshotHashList = new(StringComparer.Ordinal);
     private string messageId = "";
     private int blockCount;
+    private string usageModel = "";
+    private long? lastInputTokens;
 
     public JsonElement Result { get; private set; }
 
@@ -24,12 +26,22 @@ internal sealed class ClaudeWorkbenchStream(CliWorkbenchTurn Turn)
         string sessionId = Data.Text("session_id");
         if (sessionId.Length > 0 && !string.Equals(sessionId, Turn.SessionId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Claude Code 返回了不同会话 " + sessionId);
+        bool parentSession = Data.Text("parent_tool_use_id").Length == 0;
+        if (parentSession && WorkbenchUsageSamples.ReportedWindow(Data.Field("context_window")) is { } Window)
+            await Turn.ContextAsync(Window).ConfigureAwait(false);
         switch (Data.Text("type"))
         {
             case "stream_event":
                 await ReadPartialAsync(Data.Field("event")).ConfigureAwait(false);
                 break;
             case "assistant":
+                if (parentSession)
+                {
+                    var Message = Data.Field("message");
+                    usageModel = Message.Text("model");
+                    lastInputTokens = WorkbenchUsageSamples.PromptTokens(Message.Field("usage"), "input_tokens",
+                        "cache_read_input_tokens", "cache_creation_input_tokens");
+                }
                 await ReadAssistantAsync(Data).ConfigureAwait(false);
                 break;
             case "user":
@@ -44,6 +56,12 @@ internal sealed class ClaudeWorkbenchStream(CliWorkbenchTurn Turn)
                 }
                 break;
             case "result":
+                if (parentSession && usageModel.Length > 0 && lastInputTokens is not null)
+                {
+                    var Model = Data.Field("modelUsage").Field(usageModel);
+                    var Usage = WorkbenchUsageSamples.FromCounts(lastInputTokens, WorkbenchUsageSamples.Count(Model, "contextWindow"));
+                    if (Usage?.WindowTokens is not null || !Data.Has("context_window")) await Turn.ContextAsync(Usage).ConfigureAwait(false);
+                }
                 Result = Data.Clone();
                 break;
         }

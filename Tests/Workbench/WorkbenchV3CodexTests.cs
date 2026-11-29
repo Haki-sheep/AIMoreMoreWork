@@ -84,6 +84,7 @@ internal static partial class WorkbenchTests
                             Send @{id=$rpc.id;result=@{turn=@{id=$turnId;status='inProgress'}}}
                             switch ($data.input[0].text) {
                                 'complete' {
+                                    Send @{method='thread/tokenUsage/updated';params=@{threadId=$threadId;turnId=$turnId;tokenUsage=@{total=@{totalTokens=900000};last=@{totalTokens=426000};modelContextWindow=1000000}}}
                                     $plan = @(@{step='Inspect project';status='inProgress'}, @{step='Run tests';status='pending'})
                                     Send @{method='turn/plan/updated';params=@{threadId=$threadId;turnId=$turnId;explanation=$null;plan=$plan}}
                                     $plan[0].status = 'completed'
@@ -288,6 +289,9 @@ internal static partial class WorkbenchTests
                 PlanList[1].Steps.Select(Step => Step.Status).SequenceEqual(new[] { "completed", "in_progress" }),
                 "Codex native plan frames retain step identity while normalizing the status updates");
             var PlanHistory = await GetJsonAsync(Http, path + "/history");
+            Check(PlanHistory.GetProperty("contextUsage").GetProperty("usedTokens").GetInt64() == 426000 &&
+                PlanHistory.GetProperty("contextUsage").GetProperty("windowTokens").GetInt64() == 1000000,
+                "context meter uses the latest native sample instead of accumulated usage");
             Check(PlanHistory.GetProperty("plan").GetProperty("steps")[1].GetProperty("text").GetString() == "Run tests",
                 "history snapshots return the latest plan after the round finishes");
             using (var Ws = new ClientWebSocket())
@@ -295,6 +299,8 @@ internal static partial class WorkbenchTests
                 await Ws.ConnectAsync(new($"ws://127.0.0.1:{Gateway.BaseUri.Port}/ws/v1?token={Gateway.SessionToken}"), Deadline.Token);
                 await SendWsAsync(Ws, new { type = "subscribe", seatId, afterSeq = 0 });
                 var PlanSnapshot = await ReadWsUntilAsync(Ws, Frame => Frame.GetProperty("type").GetString() == "seat.snapshot", TimeSpan.FromSeconds(5));
+                Check(PlanSnapshot.GetProperty("contextUsage").GetProperty("usedPercentage").GetDouble() == 42.6,
+                    "reconnected inspector receives the stored context percentage");
                 Check(PlanSnapshot.GetProperty("plan").Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options)?.Steps.SequenceEqual(PlanList[1].Steps) == true,
                     "WebSocket snapshot restores the persisted plan");
             }

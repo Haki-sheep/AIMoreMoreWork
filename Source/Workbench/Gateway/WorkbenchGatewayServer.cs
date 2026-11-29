@@ -900,7 +900,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             ItemList = ItemList.Select(AntigravityWorkbenchHistory.NormalizeSystemNotice).ToList();
         bool deliveryUnknownPending = ReceiptList.Any(Receipt => Receipt.State == eWorkbenchCommandState.DeliveryUnknown) ||
             FindDeliveryUnknownRequestId(Seat, Seat.ExternalSessionId, ReceiptList) is not null;
-        return new(WithActiveTurn(Seat), ItemList, ReceiptList, Store.CurrentWatermark(SeatId), deliveryUnknownPending, Store.ReadPlan(SeatId));
+        return new(WithActiveTurn(Seat), ItemList, ReceiptList, Store.CurrentWatermark(SeatId), deliveryUnknownPending,
+            Store.ReadPlan(SeatId), Store.ReadContextUsage(SeatId));
     }
 
     private async Task<WorkbenchSeatSession> RenameSeatAsync(string SeatId, string Title, CancellationToken Cancellation)
@@ -1552,6 +1553,9 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         CompletedTool = null;
         switch (EventType)
         {
+            case WorkbenchEventTypes.ContextUpdated:
+                Store.SaveContextUsage(SeatId, Payload.Deserialize<WorkbenchContextUsage>(WorkbenchWireJson.Options));
+                return Payload;
             case WorkbenchEventTypes.PlanUpdated:
                 var Plan = Payload.Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options) ?? throw new InvalidDataException("供应商计划为空");
                 return SavePlan(SeatId, Plan with { TurnId = TurnId });
@@ -2000,7 +2004,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         return Encode(new
         {
             type = "seat.snapshot", seat = Snapshot.Seat, items = Snapshot.Items, receipts = Snapshot.Receipts,
-            watermarkSeq = Snapshot.WatermarkSeq, deliveryUnknownPending = Snapshot.DeliveryUnknownPending, plan = Snapshot.Plan
+            watermarkSeq = Snapshot.WatermarkSeq, deliveryUnknownPending = Snapshot.DeliveryUnknownPending, plan = Snapshot.Plan,
+            contextUsage = Snapshot.ContextUsage
         });
     }
 
