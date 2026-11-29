@@ -12,6 +12,7 @@ import type {
   WorkbenchEcosystemResponse, WorkbenchEcosystemSection, WorkbenchEcosystemOpenDataResult, WorkbenchSkillSyncRequest, WorkbenchSkillSyncResult,
   WorkbenchEcosystemRules, WorkbenchRuleOpenRequest, WorkbenchRuleOpenResult, WorkbenchRuleSyncRequest, WorkbenchRuleSyncResult,
   WorkbenchSubagentContextResponse, WorkbenchSteerRequest, WorkbenchSteerResponse, WorkbenchSystemFontsResponse,
+  WorkbenchOutputReference, WorkbenchOutputPreview,
 } from '../types/workbench'
 
 declare global {
@@ -142,6 +143,10 @@ export function createApi(token: string | (() => string)) {
     contextUsage: (value: string) => request<{ usage?: WorkbenchContextUsage | null }>(`${seat(value)}/context-usage`),
     uploadAttachment: (value: string, body: WorkbenchUploadAttachmentRequest) =>
       request<WorkbenchImageAttachment>(`${seat(value)}/attachments`, 'POST', body),
+    previewOutput: (value: string, reference: WorkbenchOutputReference) =>
+      request<WorkbenchOutputPreview>(`${seat(value)}/outputs/preview`, 'POST', reference),
+    revealOutput: (value: string, reference: WorkbenchOutputReference) =>
+      request<void>(`${seat(value)}/outputs/reveal`, 'POST', reference),
     subagents: (value: string) => request<WorkbenchSeatSubagentsResponse>(`${seat(value)}/subagents`),
     subagentContext: (value: string, subagentId: string) => request<WorkbenchSubagentContextResponse>(`${seat(value)}/subagents/${id(subagentId)}`),
     send: (value: string, body: WorkbenchSendMessageRequest) => request<WorkbenchSendMessageResponse>(`${seat(value)}/messages`, 'POST', body),

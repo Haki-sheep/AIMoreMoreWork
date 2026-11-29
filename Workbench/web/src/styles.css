@@ -230,7 +230,18 @@ option { background: var(--surface); color: var(--text); }
 .markdown h1, .markdown h2 { font-size: 1.26em; }
 .markdown ul { list-style: disc; padding-left: 22px; }
 .markdown ol { list-style: decimal; padding-left: 22px; }
-.markdown a { color: var(--running-ink); text-decoration: underline; text-underline-offset: 2px; }
+.markdown a { color: #85b8ff; text-decoration: underline; text-underline-offset: 2px; }
+:root[data-theme="light"] .markdown a { color: #155ab4; }
+.markdown-file::before { content: '↗'; display: inline-block; margin-inline-end: 4px; text-decoration: none; }
+.chat-output { display: block; width: fit-content; max-width: 100%; margin-block: 8px; }
+.generated-outputs { display: grid; gap: 8px; }
+.output-image-button { display: block; overflow: hidden; border-radius: 10px; cursor: zoom-in; background: var(--raised); }
+.chat-output :is(img, video) { display: block; max-width: 100%; max-height: min(60vh, 520px); border-radius: 10px; }
+.chat-output audio { display: block; max-width: 100%; }
+.output-placeholder { color: var(--muted); font-size: .88em; }
+.output-menu { position: fixed; z-index: 100; min-width: 148px; padding: 4px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--panel); color: var(--text); box-shadow: 0 6px 22px #0004; }
+.output-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px; border-radius: 5px; text-align: start; }
+.output-menu button:is(:hover, :focus-visible) { background: var(--raised); }
 .markdown blockquote { padding: 2px 12px; border-left: 2px solid var(--line-strong); color: var(--muted); }
 .markdown :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--raised); color: var(--text); font-size: .89em; }
 .markdown table { display: block; max-width: 100%; overflow: auto; }

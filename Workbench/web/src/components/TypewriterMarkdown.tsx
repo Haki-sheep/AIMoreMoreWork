@@ -46,5 +46,5 @@ export const TypewriterMarkdown = memo(function TypewriterMarkdown({ text, strea
     animation.current = 0
   }, [])
 
-  return <Markdown text={animate ? visible : text} />
+  return <Markdown text={animate ? visible : text} renderOutputs={!streaming} />
 })

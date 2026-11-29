@@ -77,6 +77,7 @@ internal static partial class WorkbenchTests
             await TestV3CodexAsync(Root, Check);
             Console.WriteLine("[wb] TestPlanTools...");
             await TestPlanToolsAsync(Root, Check);
+            await TestChatOutputsAsync(Root, Check);
             Console.WriteLine("[wb] TestUserInputFollowUp...");
             await TestUserInputFollowUpAsync(Root, Check);
             Console.WriteLine("[wb] TestV3Ecosystem...");

@@ -245,6 +245,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 await ServeAvatarAsync(Context, PathValue, Cancellation).ConfigureAwait(false);
             else if (PathValue.StartsWith("/attachments/", StringComparison.Ordinal))
                 await ServeAttachmentAsync(Context, PathValue["/attachments/".Length..], Cancellation).ConfigureAwait(false);
+            else if (PathValue.StartsWith("/outputs/", StringComparison.Ordinal))
+                await ServeOutputAsync(Context, PathValue["/outputs/".Length..], Cancellation).ConfigureAwait(false);
             else await ServeStaticAsync(Context, PathValue, Cancellation).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (Cancellation.IsCancellationRequested) { Response.Abort(); }
@@ -457,6 +459,13 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             case ["seats", var SeatId, "attachments"] when Method == "POST":
                 Result = await UploadAttachmentAsync(Context.Request, SeatId, Cancellation).ConfigureAwait(false);
                 status = 201;
+                break;
+            case ["seats", var SeatId, "outputs", "preview"] when Method == "POST":
+                Result = PrepareOutputPreview(SeatId, await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false));
+                break;
+            case ["seats", var SeatId, "outputs", "reveal"] when Method == "POST":
+                RevealOutput(ResolveOutput(SeatId, await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false)));
+                Result = null;
                 break;
             case ["seats", var SeatId, "cancel"] when Method == "POST":
                 await CancelTurnAsync(SeatId, await ReadBodyAsync(Context.Request, Cancellation, Optional: true).ConfigureAwait(false), Cancellation).ConfigureAwait(false);

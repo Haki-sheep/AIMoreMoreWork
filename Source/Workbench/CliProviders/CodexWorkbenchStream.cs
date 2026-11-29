@@ -296,7 +296,8 @@ internal sealed class CodexWorkbenchStream(JsonRpcStdioClient Rpc, CliWorkbenchT
                     "imageView" => JsonSerializer.Serialize(new { path = Item.Text("path") }),
                     _ => Item.Field("arguments").Raw()
                 };
-                string output = CliWorkbenchJson.Or(Item.Text("aggregatedOutput"), CliWorkbenchJson.Or(Item.Field("result").Display(),
+                string output = type == "imageGeneration" ? CliWorkbenchJson.Or(Item.Text("savedPath"), Item.Field("error").Display())
+                    : CliWorkbenchJson.Or(Item.Text("aggregatedOutput"), CliWorkbenchJson.Or(Item.Field("result").Display(),
                     CliWorkbenchJson.Or(Item.Field("error").Display(), CliWorkbenchJson.Or(Item.Field("contentItems").Display(), Item.Field("output").Display()))));
                 Tool = new(id, name, input, ToolOutput.Bound(output), isError);
                 text = type == "commandExecution" ? CliWorkbenchJson.Or(Item.Text("command"), name) : name;

@@ -20,6 +20,11 @@ internal static class ExplorerDesktopLaunch
     public static string ResolveExistingFile(string PathValue)
     {
         using var File = System.IO.File.OpenHandle(PathValue, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return ResolveExistingFile(File);
+    }
+
+    public static string ResolveExistingFile(SafeFileHandle File)
+    {
         var PathBuffer = new StringBuilder(512);
         uint Length = GetFinalPathNameByHandle(File, PathBuffer, (uint)PathBuffer.Capacity, 0);
         if (Length >= PathBuffer.Capacity)

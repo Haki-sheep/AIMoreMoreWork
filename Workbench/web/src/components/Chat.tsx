@@ -8,6 +8,7 @@ import { ApiError, errorText } from '../lib/api'
 import { allowedThinking, baseModelSelection, defaultThinkingForModel } from '../lib/modelThinking'
 import { imageMimeTypes } from '../lib/attachment'
 import { DraftImages, MessageImages } from './ChatImages'
+import { ChatOutputContext, OutputMedia } from './ChatOutput'
 import { Markdown } from './Markdown'
 import { AgentMark, ErrorLine, IconButton } from './ui'
 import { TypewriterMarkdown } from './TypewriterMarkdown'
@@ -360,6 +361,9 @@ const TimelineTurn = memo(function TimelineTurn({ entries, seatId, workbench, ta
   const { answer, process } = turnProcess(entries)
   const processEntries = new Set(process)
   const processAnchor = answer ?? process[0]
+  const generated = target?.provider && target.provider !== 'codex' ? [] : process.filter(({ item }) =>
+    item.kind === 'toolCall' && item.status === 'completed' && item.tool?.name === 'imageGeneration' && !item.tool.isError &&
+    !answer?.item.text.includes(item.itemId))
   return <div className={`timeline-turn ${historical ? 'timeline-history' : ''}`}>
     {entries.flatMap((entry) => {
       const { item, receipts } = entry
@@ -376,6 +380,9 @@ const TimelineTurn = memo(function TimelineTurn({ entries, seatId, workbench, ta
           {receipts.map((receipt) => <Receipt key={`${receipt.seatId}:${receipt.clientRequestId}`}
             receipt={receipt} routeSeatId={seatId} workbench={workbench} online={online} />)}
         </div>)
+      if (entry === processAnchor && generated.length) rows.push(<div className="timeline-entry generated-outputs" key="generated">
+        {generated.map(({ item }) => <OutputMedia key={item.itemId} kind="image" itemId={item.itemId} label="生成的图片" />)}
+      </div>)
       return rows
     })}
   </div>
@@ -418,6 +425,7 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
   // 有计划且本轮仍在执行工具时 过程步骤移到计划卡片下方 轮次出现最终回复后归位
   const detachProcess = !!plan?.steps.length && !!activeTurn && lastTurn?.[0].item.turnId === activeTurn && !lastProcess?.answer && !!lastProcess?.process.length
   const hasContent = turns.length > 0 || unboundFailures.length > 0 || !!plan?.steps.length
+  const outputContext = useMemo(() => ({ seatId: seat.id, api: workbench.api }), [seat.id, workbench.api])
 
   useLayoutEffect(() => {
     const list = scroller.current
@@ -487,7 +495,7 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
         <div className="empty-icon"><Inbox size={26} strokeWidth={1.5} /></div>
         <h2>{!transcript.ready && online ? '正在同步会话' : title}</h2>
         <p>{!transcript.ready ? online ? '正在读取消息历史…' : '连接网关后载入消息历史' : '发送第一条消息以开始工作'}</p>
-      </div> : <div className="timeline-content" ref={content}>
+      </div> : <ChatOutputContext.Provider value={outputContext}><div className="timeline-content" ref={content}>
         {turns.map((entries, index) => <TimelineTurn key={entries[0].item.itemId} entries={entries} seatId={seat.id}
           workbench={workbench} target={target} online={online} collapse={collapseSteps} typewriter={typewriter}
           active={!!activeTurn && entries[0].item.turnId === activeTurn} revealThrough={revealThrough}
@@ -499,7 +507,7 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
           <ProcessSteps key={`activity:${activeTurn}`} entries={lastProcess.process} collapse={collapseSteps} active startedAt={lastTurn[0].item.updatedAt}
             workbench={workbench} target={target} online={online} typewriter={typewriter} revealThrough={revealThrough} />
         </div>}
-      </div>}
+      </div></ChatOutputContext.Provider>}
     </div>
     {away && hasContent && <div className="timeline-return"><button type="button" onClick={returnToBottom}>回到底部<ArrowDown size={14} /></button></div>}
     <Composer workbench={workbench} seat={seat} target={target} transcript={transcript} online={online} defaultPermissionMode={defaultPermissionMode} />

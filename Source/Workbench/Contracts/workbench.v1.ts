@@ -224,6 +224,13 @@ export interface WorkbenchTranscriptItem {
   userInput?: WorkbenchUserInput;
 }
 
+export type WorkbenchOutputReference = { path: string } | { itemId: string };
+
+export interface WorkbenchOutputPreview {
+  path: string;
+  url: string;
+}
+
 export interface WorkbenchUserInputQuestion {
   id: string;
   header: string;

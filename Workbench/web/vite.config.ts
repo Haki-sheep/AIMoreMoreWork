@@ -19,6 +19,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/avatars/': { target, changeOrigin: true },
         '/attachments/': { target, changeOrigin: true },
+        '/outputs/': { target, changeOrigin: true },
         '^/(?:api|ws)(?:/|$)': {
           target,
           ws: true,
