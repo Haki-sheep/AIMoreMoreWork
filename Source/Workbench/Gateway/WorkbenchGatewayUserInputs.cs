@@ -71,7 +71,8 @@ public sealed partial class WorkbenchGatewayServer
 
     private static string QuestionOpenTag(string Token) => "<miedeck-questions token=" + Token + ">";
 
-    private static string FollowUpInstructions(string Token) =>
+    private static string FollowUpInstructions(string Token, string Prompt) =>
+        (WorkbenchPlans.GuidanceFor(Prompt) is { } Guidance ? Guidance + "\n\n" : "") +
         "[MieDeck 交互约定] 仅当需要由用户作决定时，在回复末尾单独一行输出下列区块，勿使用代码围栏。" +
         "替换示例为实际的 1 至 3 个问题，用用户的语言。每题 ID 唯一，每个选项有 label 和 description。" +
         "可以用空 options 表示文字回答，isOther=true 允许自定义答案。不要请求密码或密钥。发出提问后等待用户回答。\n" +

@@ -1237,7 +1237,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                     PublishEvents(EventList);
                     Turn.DispatchStarted = true;
                     var Request = Seat.Provider == eWorkbenchProviderKind.Codex ? Turn.Request
-                        : Turn.Request with { AgentInstructions = FollowUpInstructions(Turn.QuestionToken) };
+                        : Turn.Request with { AgentInstructions = FollowUpInstructions(Turn.QuestionToken, Turn.Request.Prompt) };
                     return Provider.SendMessageAsync(Settings, Seat, Request, Event => RecordProviderEvent(Turn, Event), Turn.Token);
                 }
             }

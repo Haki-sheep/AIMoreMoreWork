@@ -8,8 +8,13 @@ namespace CodexInstanceManager.Workbench;
 
 internal static class WorkbenchPlans
 {
+    private static readonly string[] PlanRequestTerms = ["计划卡", "计划工具", "结构化计划", "plan card", "plan tool", "update_plan"];
+    private const string ApplicationGuidance = "在 MieDeck 中，用户要求显示计划卡时，调用可用的结构化计划工具创建计划，并随执行更新步骤状态。";
     private static readonly Regex TaskCreated = new(@"\ATask #(\S+) created successfully:", RegexOptions.CultureInvariant);
     private static readonly Regex TaskRow = new(@"\A#(\S+) \[(pending|in_progress|completed)\] (.+)\z", RegexOptions.CultureInvariant);
+
+    internal static string? GuidanceFor(string Prompt) =>
+        PlanRequestTerms.Any(Term => Prompt.Contains(Term, StringComparison.OrdinalIgnoreCase)) ? ApplicationGuidance : null;
 
     internal static List<WorkbenchPlanStep>? ReadSteps(JsonElement Entries, string TextField)
     {

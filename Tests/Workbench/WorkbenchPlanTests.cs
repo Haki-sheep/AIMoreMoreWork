@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using CodexInstanceManager;
 using CodexInstanceManager.Workbench;
@@ -30,6 +31,10 @@ internal static partial class WorkbenchTests
             "successful Claude TaskCreate and TaskUpdate advance the same plan step while failures are ignored");
         Check(Store.ReadPlan(dshId)?.Steps.Single() is { Text: "Review inputs", Status: "pending" } &&
             Store.ReadPlan(claudeId)?.Steps.Single().Text == "Check API", "structured todo tools update only their own seat plan");
+        var Instructions = typeof(WorkbenchSendRequest).GetProperty("AgentInstructions", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Check(((string)Instructions.GetValue(Dsh.LastRequest)!).Contains("结构化计划工具") &&
+            !((string)Instructions.GetValue(Claude.LastRequest)!).Contains("结构化计划工具"),
+            "non-Codex adapters receive plan guidance only for an explicit request");
 
         var Assembly = typeof(CodexWorkbenchProvider).Assembly;
         var TurnType = Assembly.GetType("CodexInstanceManager.Workbench.CliWorkbenchTurn", true)!;
@@ -49,8 +54,9 @@ internal static partial class WorkbenchTests
             var Result = await SendReviewJsonAsync(Http, HttpMethod.Post, "api/v1/groups",
                 new { workspaceId = "plan-ws", provider = Provider, instanceId = Provider }, HttpStatusCode.Created);
             string id = Result.GetProperty("seat").GetProperty("id").GetString()!;
+            string prompt = Provider == "dsh" ? "请用计划卡检查输入" : "Summarize the work";
             await SendReviewJsonAsync(Http, HttpMethod.Post, $"api/v1/seats/{id}/messages",
-                new { clientRequestId = "plan", prompt = "Summarize the work" }, HttpStatusCode.Accepted);
+                new { clientRequestId = "plan", prompt }, HttpStatusCode.Accepted);
             await WaitReviewCompletedAsync(Store, id, "plan");
             return id;
         }

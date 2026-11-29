@@ -83,7 +83,7 @@ internal static partial class WorkbenchTests
                             }
                             Send @{id=$rpc.id;result=@{turn=@{id=$turnId;status='inProgress'}}}
                             switch ($data.input[0].text) {
-                                'complete' {
+                                { $_ -in @('complete', 'show plan card') } {
                                     Send @{method='thread/tokenUsage/updated';params=@{threadId=$threadId;turnId=$turnId;tokenUsage=@{total=@{totalTokens=900000};last=@{totalTokens=426000};modelContextWindow=1000000}}}
                                     $plan = @(@{step='Inspect project';status='inProgress'}, @{step='Run tests';status='pending'})
                                     Send @{method='turn/plan/updated';params=@{threadId=$threadId;turnId=$turnId;explanation=$null;plan=$plan}}
@@ -177,6 +177,7 @@ internal static partial class WorkbenchTests
         var FirstLog = ReadLog();
         var Create = FirstLog.Single(Row => Method(Row) == "thread/start");
         var FirstTurn = FirstLog.Single(Row => Method(Row) == "turn/start");
+        Check(!Details(FirstTurn).TryGetProperty("additionalContext", out _), "ordinary Codex prompts carry no MieDeck plan guidance");
         Check(First.State == eWorkbenchCommandState.Completed && ProcessId(Create) == ProcessId(FirstTurn) &&
             FirstLog.Count(Row => ProcessId(Row) == ProcessId(Create) && Method(Row) == "thread/name/set") == 2,
             "V3 Codex first send keeps blank-thread process and rewrites title after materialization");
@@ -280,8 +281,14 @@ internal static partial class WorkbenchTests
             Check(Store.ListItems(seatId).Last(Item => Item.UserInput is not null).Status == eWorkbenchItemStatus.Cancelled,
                 "Codex non-blocking cancellation is consumed while the user-input card is pending");
 
-            await SendReviewJsonAsync(Http, HttpMethod.Post, path + "/messages", new { clientRequestId = "with-plan", prompt = "complete" }, HttpStatusCode.Accepted);
+            await SendReviewJsonAsync(Http, HttpMethod.Post, path + "/messages", new { clientRequestId = "with-plan", prompt = "show plan card" }, HttpStatusCode.Accepted);
             await WaitReviewCompletedAsync(Store, seatId, "with-plan");
+            var PlanRequest = Details(ReadLog().Last(Row => Method(Row) == "turn/start"));
+            var Application = PlanRequest.GetProperty("additionalContext").GetProperty("miedeck_plan");
+            Check(Application.GetProperty("kind").GetString() == "application" && Application.GetProperty("value").GetString()!.Contains("结构化计划工具") &&
+                PlanRequest.GetProperty("input")[0].GetProperty("text").GetString() == "show plan card" &&
+                Store.ListItems(seatId).Any(Item => Item.Kind == eWorkbenchItemKind.UserMessage && Item.Text == "show plan card"),
+                "explicit plan requests provide MieDeck application context and preserve the user's message");
             var PlanList = Store.ListEventsAfter(seatId, 0).Where(Event => Event.EventType == WorkbenchEventTypes.PlanUpdated)
                 .Select(Event => Event.Payload.Deserialize<WorkbenchPlan>(WorkbenchWireJson.Options)!).ToList();
             Check(PlanList.Count == 2 && PlanList[0].Steps.Select(Step => Step.Id).SequenceEqual(PlanList[1].Steps.Select(Step => Step.Id)) &&

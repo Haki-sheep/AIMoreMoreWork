@@ -433,6 +433,7 @@ public sealed class CodexWorkbenchProvider : IWorkbenchProvider
             }
             Turn.Token.ThrowIfCancellationRequested();
             var InputList = ReadTurnInput(Turn.Request);
+            string? planGuidance = WorkbenchPlans.GuidanceFor(Turn.Request.Prompt);
             var (Policy, Reviewer, Sandbox) = TurnPermissions(Turn.Request.PermissionMode);
             mayHaveActiveTurn = true;
             JsonElement Response;
@@ -447,6 +448,7 @@ public sealed class CodexWorkbenchProvider : IWorkbenchProvider
                     approvalPolicy = Policy,
                     approvalsReviewer = Reviewer,
                     sandboxPolicy = Sandbox,
+                    additionalContext = planGuidance is null ? null : new { miedeck_plan = new { kind = "application", value = planGuidance } },
                     input = InputList
                 }, Turn.Token, RpcTimeout).ConfigureAwait(false);
             }
