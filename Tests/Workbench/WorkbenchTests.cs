@@ -1342,7 +1342,8 @@ rl.on('line', (line) => {
         for (int i = 0; i < 40; i++)
         {
             AfterResolveHistory = await GetJsonAsync(Http3, $"api/v1/seats/{thirdSeatId}/history");
-            if (AfterResolveHistory.GetProperty("receipts").EnumerateArray().Any(R => R.GetProperty("clientRequestId").GetString() == "req-after-resolve" && R.GetProperty("state").GetString() == "completed"))
+            if (!WorkbenchLeaseRegistry.IsHeldByWorkbench("primary", targetNativeId) &&
+                AfterResolveHistory.GetProperty("receipts").EnumerateArray().Any(R => R.GetProperty("clientRequestId").GetString() == "req-after-resolve" && R.GetProperty("state").GetString() == "completed"))
                 break;
             await Task.Delay(50);
         }
@@ -1485,7 +1486,8 @@ rl.on('line', (line) => {
         for (int i = 0; i < 40; i++)
         {
             var H = await GetJsonAsync(MultiHttp, $"api/v1/seats/{seatC}/history");
-            if (H.GetProperty("receipts").EnumerateArray().Any(R => R.GetProperty("clientRequestId").GetString() == "req-after-ab" && R.GetProperty("state").GetString() == "completed"))
+            if (!WorkbenchLeaseRegistry.IsHeldByWorkbench("primary", multiNativeId) &&
+                H.GetProperty("receipts").EnumerateArray().Any(R => R.GetProperty("clientRequestId").GetString() == "req-after-ab" && R.GetProperty("state").GetString() == "completed"))
                 break;
             await Task.Delay(50);
         }
