@@ -225,6 +225,8 @@ public sealed class WorkbenchForm : Form
 
             Core.Navigate(Server.BaseUri.AbsoluteUri);
             initialized = true;
+            VisibleChanged += OnWorkbenchVisibilityChanged;
+            if (!Visible) OnWorkbenchVisibilityChanged(this, EventArgs.Empty);
         }
         catch (Exception Error)
         {
@@ -234,6 +236,21 @@ public sealed class WorkbenchForm : Form
         finally
         {
             initializing = false;
+        }
+    }
+
+    private void OnWorkbenchVisibilityChanged(object? Sender, EventArgs Args)
+    {
+        if (allowClose) return;
+        try
+        {
+            Browser.CoreWebView2.MemoryUsageTargetLevel = Visible
+                ? CoreWebView2MemoryUsageTargetLevel.Normal : CoreWebView2MemoryUsageTargetLevel.Low;
+        }
+        catch (NotImplementedException Error)
+        {
+            VisibleChanged -= OnWorkbenchVisibilityChanged;
+            Trace.TraceWarning("当前 WebView2 Runtime 不支持切换托盘内存目标 {0}", Error.Message);
         }
     }
 
@@ -468,6 +485,7 @@ public sealed class WorkbenchForm : Form
         if (Disposing && !IsDisposed)
         {
             Runtime.SetFolderPicker(null);
+            VisibleChanged -= OnWorkbenchVisibilityChanged;
             if (Browser.CoreWebView2 is { } Core) Core.WebMessageReceived -= OnWebMessageReceived;
             Browser.Dispose();
             WindowIcon.Dispose();
