@@ -188,6 +188,7 @@ internal static class AgentManagementTests
         await VerifySubagentDefaultsAsync(Root, PipeName, Settings, Coordinator, Store);
         await VerifyCatalogAsync(Root);
         VerifyCliRelocation(Path.Combine(Root, "cli-relocation"));
+        VerifyDshIntegration(Path.Combine(Root, "dsh-integration"));
         Console.WriteLine($"PASS agent management {Count} assertions; fixture={Root}");
     }
 
@@ -548,6 +549,55 @@ internal static class AgentManagementTests
         Require(Arguments.Cast<string>().SequenceEqual(new[] { "mcp", "--instance", Instance.Id }), "relocation retains the target instance identity");
         Require((string)Config["model"] == "keep-model" && Servers.ContainsKey("existing") && SkillConfig.RootElement.GetProperty("keep_setting").GetBoolean(), "relocation preserves model unrelated MCP servers and additional Skill settings");
         Require(File.ReadAllText(Result.GetProperty("config_backup").GetString()!) == PreviousConfig, "relocation retains the previous MCP configuration for recovery");
+    }
+
+    private static void VerifyDshIntegration(string Root)
+    {
+        string dshHome = Path.Combine(Root, "dsh-home");
+        string skillSource = Path.Combine(Root, "skill-source");
+        string pluginPath = Path.Combine(Root, "plugin", "miedeck-dsh-plugin.js");
+        string cliPath = Path.Combine(Root, "AIMoreMoreWork.Cli.exe");
+        Directory.CreateDirectory(dshHome);
+        Directory.CreateDirectory(Path.Combine(skillSource, "references"));
+        Directory.CreateDirectory(Path.GetDirectoryName(pluginPath)!);
+        File.WriteAllText(Path.Combine(skillSource, "SKILL.md"), "---\nname: ai-more-more-work\n---\nOpenCode 必须 instance=opencode\n");
+        File.WriteAllText(Path.Combine(skillSource, "references", "dsh.md"), "fixture reference");
+        File.WriteAllText(pluginPath, "export function apply() {}\n");
+        File.WriteAllText(cliPath, "fixture cli");
+        var settings = new ManagerSettings { Dsh = new DshSettings { HomePath = dshHome } };
+
+        var result = JsonSerializer.SerializeToElement(DshIntegrationInstaller.Install(settings, cliPath, skillSource, pluginPath));
+        string patchPath = Path.Combine(dshHome, "profiles", "desktop", "cordis.patch.yml");
+        string patch = File.ReadAllText(patchPath);
+        Require(result.GetProperty("changed").GetBoolean() && patch.Contains("serverName: AIMoreMoreWork", StringComparison.Ordinal) &&
+            patch.Contains("miedeck-caller-context", StringComparison.Ordinal) && patch.Contains("MIEDECK_DSH_CALLER_KEY", StringComparison.Ordinal),
+            "DSH install writes the managed MCP and caller-context patch");
+        Require(patch.Contains("command: '" + cliPath.Replace("'", "''") + "'", StringComparison.Ordinal) &&
+            patch.Contains("name: '" + new Uri(pluginPath).AbsoluteUri + "'", StringComparison.Ordinal),
+            "DSH managed patch points at the current CLI and plugin location");
+        Require(File.Exists(Path.Combine(dshHome, "skills", SkillNames.Collaboration, "SKILL.md")) &&
+            File.Exists(Path.Combine(dshHome, "skills", SkillNames.Collaboration, "references", "dsh.md")) &&
+            File.Exists(result.GetProperty("patch_backup").GetString()!),
+            "DSH install copies the skill tree and backs up the profile patch");
+        var status = DshIntegrationInstaller.Inspect(settings, cliPath, pluginPath, skillSource);
+        Require(status is { SkillReady: true, PatchReady: true, PluginPresent: true }, "DSH doctor inspection recognizes the completed integration");
+
+        string unrelated = File.ReadAllText(patchPath) + "- insert:\n    - id: unrelated\n      name: 'fixture'\n";
+        File.WriteAllText(patchPath, unrelated);
+        result = JsonSerializer.SerializeToElement(DshIntegrationInstaller.Install(settings, cliPath, skillSource, pluginPath));
+        Require(File.ReadAllText(patchPath).Contains("id: unrelated", StringComparison.Ordinal) &&
+            !result.GetProperty("changed").GetBoolean(), "DSH reinstall is idempotent and preserves unrelated profile plugins");
+
+        string stateDir = DshIntegrationInstaller.StateDirectory(dshHome);
+        Directory.CreateDirectory(stateDir);
+        string key = DshIntegrationInstaller.CallerKey(dshHome);
+        File.WriteAllText(Path.Combine(stateDir, key + ".current.json"), JsonSerializer.Serialize(new
+        {
+            version = 1, token = "fixture", thread_id = "session-dsh-live", tool = "mcp__AIMoreMoreWork__agent_start", request_id = "r", created_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        }));
+        var identity = CallStatic<object>(typeof(AgentCli), "ResolveCaller", settings, "dsh", null, (Func<string, string?>)(_ => null));
+        Require((string)identity.GetType().GetProperty("ThreadId")!.GetValue(identity)! == "session-dsh-live",
+            "DSH caller context supplies the real current session without a static thread id");
     }
 
     private static Dictionary<string, object> Start(string Key, string Instance, string? Session) => new()

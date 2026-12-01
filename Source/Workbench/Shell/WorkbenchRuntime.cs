@@ -113,7 +113,9 @@ public sealed class WorkbenchRuntime : IDisposable
                 new ClaudeWorkbenchProvider(),
                 new CursorWorkbenchProvider(),
                 new DshWorkbenchProvider(),
-                new AntigravityWorkbenchProvider()
+                new AntigravityWorkbenchProvider(),
+                new OpenCodeWorkbenchProvider(),
+                new DevinWorkbenchProvider()
             };
 
             string? devWebRoot = ResolveExplicitDevWebRoot(ExplicitWebRoot);

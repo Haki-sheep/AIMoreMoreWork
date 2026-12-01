@@ -17,6 +17,11 @@ internal static class Tests
             Task.Run(() => WorkbenchHeadlessTests.RunAsync(ArgumentList[2], ArgumentList[1] == "dsh")).GetAwaiter().GetResult();
             return 0;
         }
+        if (ArgumentList.Length is 3 or 4 && ArgumentList[0] == "--local-agent-live")
+        {
+            Task.Run(() => WorkbenchTests.TestLocalAgentLiveAsync(ArgumentList[1], ArgumentList[2], ArgumentList.ElementAtOrDefault(3))).GetAwaiter().GetResult();
+            return 0;
+        }
         if (ArgumentList.Contains("--agent-appearance")) return AgentAppearanceTests.Run();
         if (ArgumentList.Contains("--tool-dispatch")) return Task.Run(ToolDispatchTests.RunAsync).GetAwaiter().GetResult();
         bool sessionDiagnosticsOnly = ArgumentList.Contains("--workbench-session-doctor");

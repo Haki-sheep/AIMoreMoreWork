@@ -8,7 +8,7 @@ export function IconButton({ label, className = '', children, ...props }: Compon
   return <button type="button" title={label} aria-label={label} className={`icon-button ${className}`} {...props}>{children}</button>
 }
 
-const avatars: Record<WorkbenchProviderKind, string> = {
+const avatars: Partial<Record<WorkbenchProviderKind, string>> = {
   codex: 'codex', claude: 'claude', dsh: 'deepseek', antigravity: 'gemini', cursor: 'grok',
 }
 
@@ -25,7 +25,7 @@ export function BrandMark() {
 export function AgentMark({ target, provider, name: fallbackName, avatarUrl }: { target?: WorkbenchAgentTarget; provider?: WorkbenchProviderKind | null; name?: string; avatarUrl?: string }) {
   const name = target?.displayName || fallbackName || provider || 'Agent'
   const kind = target?.provider ?? provider
-  const url = avatarUrl || target?.avatarUrl || (kind ? `/avatars/${avatars[kind]}.png` : undefined)
+  const url = avatarUrl || target?.avatarUrl || (kind && avatars[kind] ? `/avatars/${avatars[kind]}.png` : undefined)
   return <span className="agent-mark" title={name} aria-hidden="true">
     <Avatar url={url} fallback={target?.badge || name.slice(0, 2).toUpperCase()} />
   </span>

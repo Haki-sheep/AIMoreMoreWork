@@ -30,18 +30,30 @@ public static class DshCli
         return (await Client.SessionsAsync(Cancellation)).Where(Session => !Session.Archived && (Workspace is null || Workspace.SessionIdList.Contains(Session.Id)) && (selector is null || selector == Session.Id || selector == Session.Title)).Skip(offset).Take(RelayLimits.PageSize).ToArray();
     }
 
-    public static async Task<AgentHealthReport> DoctorAsync(DshSettings Settings, CancellationToken Cancellation)
+    public static async Task<AgentHealthReport> DoctorAsync(DshSettings Settings, CancellationToken Cancellation, string? CliPath = null, ManagerSettings? ManagerSettings = null)
     {
+        var checks = new List<AgentHealthCheck>();
+        if (CliPath is not null && ManagerSettings is not null)
+        {
+            var integration = DshIntegrationInstaller.Inspect(ManagerSettings, CliPath);
+            checks.Add(new("AIMoreMoreWork Skill", integration.SkillReady, integration.SkillReady ? integration.SkillPath : "未安装或未指向当前 CLI"));
+            checks.Add(new("AIMoreMoreWork MCP 与调用方上下文", integration.PatchReady && integration.PluginPresent,
+                integration.PatchReady && integration.PluginPresent ? integration.PatchPath : integration.Detail + " " + integration.PatchPath));
+        }
         try
         {
             using var Client = await DshDesktopClient.ConnectAsync(Settings, Cancellation);
             await Client.SessionsAsync(Cancellation);
             var WorkspaceList = Client.Workspaces();
-            return new(DshRelayRunner.InstanceId, new() { new("DSH 桌面服务与认证", true, Client.Connection.Origin.AbsoluteUri), new("DSH 数据目录", true, Client.Connection.HomePath), new("DSH 工作区", WorkspaceList.Any(Value => Value.Default), "已登记 " + WorkspaceList.Count + " 个工作区") });
+            checks.Add(new("DSH 桌面服务与认证", true, Client.Connection.Origin.AbsoluteUri));
+            checks.Add(new("DSH 数据目录", true, Client.Connection.HomePath));
+            checks.Add(new("DSH 工作区", WorkspaceList.Any(Value => Value.Default), "已登记 " + WorkspaceList.Count + " 个工作区"));
+            return new(DshRelayRunner.InstanceId, checks);
         }
         catch (Exception Error) when (!Cancellation.IsCancellationRequested)
         {
-            return new(DshRelayRunner.InstanceId, new() { new("DSH 桌面连接", false, Error.Message) });
+            checks.Insert(0, new("DSH 桌面连接", false, Error.Message));
+            return new(DshRelayRunner.InstanceId, checks);
         }
     }
     #endregion

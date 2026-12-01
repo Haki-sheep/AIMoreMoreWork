@@ -54,7 +54,9 @@ public enum eWorkbenchProviderKind
     Antigravity,
     Dsh,
     Claude,
-    Cursor
+    Cursor,
+    Opencode,
+    Devin
 }
 
 public enum eWorkbenchPermissionMode { Ask, Auto, Full }
@@ -253,6 +255,39 @@ public sealed record WorkbenchUpdatePreferencesRequest(string? Theme = null, eWo
 
 public sealed record WorkbenchSystemFontsResponse(List<string> Fonts);
 
+public sealed record WorkbenchOpenCodeConnectionStatus(
+    string Server,
+    string ServerSource,
+    string State,
+    eWorkbenchAvailability Availability,
+    string StatusDetail,
+    string Version,
+    bool HasCredential,
+    string CredentialSource,
+    bool CanAutoPair,
+    string AutoPairDetail,
+    bool PairingInProgress,
+    string? CliPath,
+    bool CliManagesServer,
+    DateTimeOffset? PairedAt);
+
+public sealed record WorkbenchDevinConnectionStatus(
+    string? CliPath,
+    string CliSource,
+    string? DesktopPath,
+    string State,
+    eWorkbenchAvailability Availability,
+    string StatusDetail,
+    string Version,
+    bool LoggedIn,
+    string CredentialSource,
+    string CliDetail,
+    bool CanLogin,
+    bool LoginInProgress,
+    string? LoginUrl,
+    string LoginCommand,
+    bool ManualTokenSupported);
+
 public sealed record WorkbenchBootstrapResponse(string ProtocolVersion, List<WorkbenchWorkspace> Workspaces,
     List<WorkbenchThreadGroup> Groups, List<WorkbenchSeatSession> Seats, WorkbenchAgentTarget[] Targets, string Theme, WorkbenchPreferences Preferences);
 
@@ -426,7 +461,10 @@ public sealed record WorkbenchFormationMemberSummary(string Id, eFormationRole R
 
 public sealed record WorkbenchFormationSummary(string RunId, string Theme, eFormationState State, eFormationStatus Status,
     bool SetupOnly, bool Archived, int MaxParallel, int MemberCount, int RunningCount, string? GroupId,
-    DateTimeOffset CreatedAt, List<WorkbenchFormationMemberSummary> Members);
+    DateTimeOffset CreatedAt, List<WorkbenchFormationMemberSummary> Members)
+{
+    public eFormationDeliveryState ActivationState { get; init; }
+}
 
 public sealed record WorkbenchFormationTemplateSummary(string Id, string Name, int Version, int MaxParallel, int MemberCount);
 

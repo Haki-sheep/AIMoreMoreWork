@@ -30,6 +30,7 @@ public static class AgentCli
           instance=cursor 使用 Cursor CLI 新建必须提供 cwd 绝对目录 不使用 project
           instance=claude 使用 Claude Code CLI 和当前 Claude Desktop 网关 新建提供 cwd 可用 model 指定模型 worker_limits 全零 自动回传
           instance=dsh 使用正在运行的 DSH 桌面服务 project 选择工作区 省略时新建于默认工作区
+          instance=opencode|devin 用 cwd 指定新会话目录，或用 session 复用原生 ID，worker_limits 全零，自动回传
           instance=antigravity 使用运行中的 Antigravity App 新建可选 cwd 复用沿用原工作区 worker_limits 全零 自动回传
           DSH 沿用桌面模型 worker_limits 必须全零 管理器自动读取并回传结果 不需要操作窗口
           Cursor 可选 model cursor_cli_path 已有会话不能更换目录 CLI 或模型
@@ -76,6 +77,7 @@ public static class AgentCli
           只读排查工作台已有工具记录和失败回执
         install --instance <实例> [--skill <Skill目录>]
           CLI 与实例管理器放在同一目录 目录迁移后重新运行 install 更新 Skill 与 MCP 路径
+          instance=dsh 自动写入 DSH profile MCP、调用方上下文插件与 Skill
         compat-install --instance <实例>  安装 OpenCode Go 联调输入适配 保留模型与密钥 重新加载目标实例后生效
         compat-remove --instance <实例>  恢复原服务商地址 保留其余配置 重新加载目标实例后生效
         library-skills [--source primary|library]  列出主实例或维护源库的 Skill
@@ -138,6 +140,11 @@ public static class AgentCli
                 await Writer.WriteLineAsync(JsonSerializer.Serialize(await DshCli.QueryAsync(Call.Command, Settings.Dsh, Call.Arguments, Cancellation)));
                 return 0;
             }
+            if (Call.Command is "projects" or "sessions" && Call.OptionDict.GetValueOrDefault("instance") is { } local && LocalAgentRelay.IsWorker(local))
+            {
+                await Writer.WriteLineAsync(JsonSerializer.Serialize(await AgentManagementService.QueryLocalAgentAsync(Call.Command, local, Settings, Call.Arguments, Cancellation)));
+                return 0;
+            }
             if (Call.Command.StartsWith("library-", StringComparison.Ordinal))
             {
                 var LibraryResult = LibraryCli.Execute(Call, Settings, SyncLibrary);
@@ -171,14 +178,20 @@ public static class AgentCli
             }
             if (Call.Command == "install")
             {
-                var Instance = AgentManagementService.ResolveInstance(Settings, Required(Call, "instance"));
+                string selector = Required(Call, "instance");
+                if (selector == DshRelayRunner.InstanceId)
+                {
+                    await Writer.WriteLineAsync(JsonSerializer.Serialize(DshIntegrationInstaller.Install(Settings, ExecutablePath, Call.OptionDict.GetValueOrDefault("skill"))));
+                    return 0;
+                }
+                var Instance = AgentManagementService.ResolveInstance(Settings, selector);
                 await Writer.WriteLineAsync(JsonSerializer.Serialize(AgentCliDeployment.Install(Instance, ExecutablePath, Call.OptionDict.GetValueOrDefault("skill"))));
                 return 0;
             }
             if (Call.Command == "doctor")
             {
                 var Report = await AgentDoctor.RunAsync(Settings, ExecutablePath, Call.OptionDict.GetValueOrDefault("instance"), Cancellation);
-                if (Report.InstanceId is DshRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId) { await Writer.WriteLineAsync(JsonSerializer.Serialize(Report)); return Report.Healthy ? 0 : 1; }
+                if (Report.InstanceId is DshRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId || LocalAgentRelay.IsWorker(Report.InstanceId)) { await Writer.WriteLineAsync(JsonSerializer.Serialize(Report)); return Report.Healthy ? 0 : 1; }
                 try
                 {
                     await RelayHost.RequestAsync(new(Report.InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId ? Settings.SelectedId : Report.InstanceId, "", "agent_ping", JsonSerializer.SerializeToElement(new { })), Cancellation, PipeName);
@@ -251,6 +264,8 @@ public static class AgentCli
 
         if (ThreadId is null && (RelaySessionIdentity.IsExternal(Caller.Id) || CodexHome is not null && ManagerPaths.Same(Caller.HomePath, CodexHome)))
             ThreadId = ReadEnvironmentThread(Caller.Id, ReadEnvironment);
+        if (ThreadId is null && Caller.Id == DshRelayRunner.InstanceId)
+            ThreadId = DshCallerContext.ReadCurrentThread(Settings, ReadEnvironment);
         return new(Caller.Id, ThreadId ?? throw new InvalidOperationException("调用方未绑定当前会话 请提供 --caller-thread 或使用当前会话环境"));
     }
 
@@ -336,7 +351,7 @@ public static class AgentCli
         {
             "help" or "instances" => Array.Empty<string>(),
             "projects" => new[] { "instance" },
-            "sessions" => new[] { "instance", "project", "session", "offset" },
+            "sessions" => new[] { "instance", "project", "cwd", "session", "offset" },
             "start" or "report" => new[] { "json-file" },
             "dsh-send" => new[] { "json-file" },
             "dsh-config" => new[] { "home", "server-url" },

@@ -59,8 +59,11 @@ public sealed partial class AgentManagementService
                     .Concat(Coordinator.Antigravity is null ? Array.Empty<object>() : new object[] { new { number = (int?)null, id = AntigravityRelayRunner.InstanceId, name = AntigravityRelayRunner.Name, home = AntigravityDesktopClient.HomePath, kind = "antigravity_desktop" } })
                     .Concat(Coordinator.Cursor is null ? Array.Empty<object>() : new object[] { new { number = (int?)null, id = CursorRelayRunner.InstanceId, name = "Cursor CLI", home = CursorRelayRunner.Profile.HomePath, kind = "cursor_cli" } })
                     .Concat(Coordinator.Dsh is null ? Array.Empty<object>() : new object[] { new { number = (int?)null, id = DshRelayRunner.InstanceId, name = "DeepSeek Harness", home = Settings.Dsh.HomePath, kind = "dsh_desktop" } })
+                    .Concat(Coordinator.LocalAgents is null ? Array.Empty<object>() : LocalAgentRelay.Instances.Select(id => { var profile = LocalAgentRelay.Profile(id); return (object)new { number = (int?)null, id, name = profile.Name, home = profile.HomePath, kind = id }; }))
                     .Concat(Coordinator.Claude is null ? Array.Empty<object>() : new object[] { new { number = (int?)null, id = ClaudeRelayRunner.InstanceId, name = "Claude Code", home = ClaudeRelayRunner.Profile.HomePath, kind = "claude_cli" } }).ToArray();
             case "agent_projects":
+                if (LocalAgentRelay.IsWorker(Text(Arguments, "instance")))
+                    return await QueryLocalAgentAsync("projects", Text(Arguments, "instance"), Settings, Arguments, Cancellation);
                 if (Text(Arguments, "instance") == AntigravityRelayRunner.InstanceId) throw new InvalidOperationException("Antigravity 使用 cwd 指定新会话工作目录");
                 if (Text(Arguments, "instance") == DshRelayRunner.InstanceId) return await DshCli.QueryAsync("projects", Settings.Dsh, Arguments, Cancellation);
                 if (Text(Arguments, "instance") is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId) throw new InvalidOperationException("该执行端使用 cwd 指定工作目录 不使用 Codex 项目登记");
@@ -68,6 +71,7 @@ public sealed partial class AgentManagementService
             case "agent_sessions":
             {
                 string instance = Text(Arguments, "instance");
+                if (LocalAgentRelay.IsWorker(instance)) return await QueryLocalAgentAsync("sessions", instance, Settings, Arguments, Cancellation);
                 if (instance == AntigravityRelayRunner.InstanceId) return await ListAntigravitySessionsAsync(Arguments, Cancellation);
                 if (instance is (CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or DshRelayRunner.InstanceId) && Number(Arguments, "offset", 0) == 0)
                     Arguments = await PreferRegisteredExternalSessionAsync(Settings, instance, Arguments, null, Cancellation);
@@ -112,6 +116,7 @@ public sealed partial class AgentManagementService
             }
             case "agent_open":
             {
+                if (LocalAgentRelay.IsWorker(Text(Arguments, "instance"))) throw new InvalidOperationException("请在原生桌面按会话 ID 查找");
                 if (Text(Arguments, "instance") == AntigravityRelayRunner.InstanceId) throw new InvalidOperationException("请在 Antigravity App 按标题打开会话");
                 if (Text(Arguments, "instance") == DshRelayRunner.InstanceId) throw new InvalidOperationException("DSH 后台接口不提供桌面导航 请在默认工作区按会话名称选择 已有会话可直接通过 start 复用");
                 if (Text(Arguments, "instance") == CursorRelayRunner.InstanceId)
@@ -154,6 +159,11 @@ public sealed partial class AgentManagementService
                     if (Request.Command == "agent_retry_return") await Coordinator.RetryReturnAsync(Item.Id);
                     else
                     {
+                        if (LocalAgentRelay.IsWorker(Item.Channel.WorkerInstance.Id))
+                        {
+                            await ReconcileLocalAgentAsync(Settings, Caller.Id, Request.ThreadId, Item, Text(Arguments, "session_id"), Cancellation);
+                            return Describe(Store.Get(Item.Id));
+                        }
                         if (Item.Channel.WorkerInstance.Id == AntigravityRelayRunner.InstanceId)
                         {
                             string Id = Text(Arguments, "session_id");
@@ -215,6 +225,8 @@ public sealed partial class AgentManagementService
                 return new(Caller, ThreadId, RequireClaude().RequireCallerSession(ThreadId));
             case CursorRelayRunner.InstanceId:
                 return new(Caller, ThreadId, RequireCursor().RequireCallerSession(ThreadId));
+            case var id when LocalAgentRelay.IsWorker(id):
+                throw new InvalidOperationException("OpenCode 和 Devin 当前作为执行端使用，请绑定已有主会话发起请求");
             default:
                 return new(Caller, ThreadId, Catalog.Session(Caller, ThreadId).Title);
         }
@@ -261,6 +273,9 @@ public sealed partial class AgentManagementService
         if (isExternal)
         {
             var (Normalized, WarningList) = NormalizeExternalStartArguments(Arguments, Instance);
+            if (LocalAgentRelay.IsWorker(Instance))
+                return await StartLocalAgentAsync(Settings, Instance, Main, Normalized, Existing, Workspace, Key, FormationRunId,
+                    Limits, WorkerLimits, WarningList, reviewMode, Cancellation);
             Arguments = FormationRunId.Length == 0 && Instance != AntigravityRelayRunner.InstanceId
                 ? await PreferRegisteredExternalSessionAsync(Settings, Instance, Normalized, Existing, Cancellation) : Normalized;
             return Instance switch
@@ -335,6 +350,7 @@ public sealed partial class AgentManagementService
             ClaudeRelayRunner.InstanceId => new[] { "project", "thinking", "cursor_cli_path" },
             DshRelayRunner.InstanceId => new[] { "model", "thinking", "cursor_cli_path" },
             AntigravityRelayRunner.InstanceId => new[] { "project", "model", "thinking", "cursor_cli_path" },
+            _ when LocalAgentRelay.IsWorker(Instance) => new[] { "project", "model", "thinking", "cursor_cli_path" },
             _ => throw new ArgumentOutOfRangeException(nameof(Instance))
         };
         var WarningList = new List<string>();

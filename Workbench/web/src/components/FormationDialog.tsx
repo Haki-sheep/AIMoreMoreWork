@@ -18,8 +18,11 @@ function runLabel(run: WorkbenchFormationSummary) {
   if (run.archived) return '已归档'
   if (run.state === 'paused') return '已暂停'
   if (run.state === 'completed') return '已完成'
+  if (run.activationState === 'dispatching') return '统筹启动中'
+  if (run.activationState === 'deliveryUnknown') return '统筹启动待核对'
   if (run.status === 'blocked') return '待处理'
-  return run.setupOnly ? '待启动' : '进行中'
+  if (run.activationState === 'pending') return '待启动'
+  return run.setupOnly ? '待确认需求' : '进行中'
 }
 
 export function FormationDialog({ workbench, workspaceId, workspaces, targets, close }: {
@@ -90,7 +93,10 @@ export function FormationDialog({ workbench, workspaceId, workspaces, targets, c
 
   function changeRun(runId: string, action: FormationAction) {
     void runOperation(async () => {
-      const updated = await workbench.api.formationAction(runId, action)
+      const updated = await workbench.api.formationAction(runId, action).catch(async (failure: unknown) => {
+        if (action === 'activate') await workbench.refreshFormations().catch(() => {})
+        throw failure
+      })
       setRecentArchives((entries) => [...entries.filter((item) => item.runId !== runId), ...(updated.archived ? [updated] : [])])
       setConfirmArchive('')
       await workbench.refresh(undefined, undefined, true)
@@ -145,6 +151,10 @@ export function FormationDialog({ workbench, workspaceId, workspaces, targets, c
               <span>归档编队及关联原生会话</span><button type="button" className="secondary-button" onClick={() => setConfirmArchive('')}>取消</button>
               <button type="button" className="danger-button" disabled={busy} onClick={() => changeRun(run.runId, 'archive')}>确认归档</button>
             </div> : <div className="formation-run-actions">
+              {run.state === 'active' && !run.archived && run.activationState === 'pending' &&
+                <button type="button" className="primary-button" disabled={busy} onClick={() => changeRun(run.runId, 'activate')}>
+                  <Play size={14} />启动统筹
+                </button>}
               <button type="button" className="secondary-button" disabled={busy || run.archived || !project} onClick={() => void runOperation(async () => enter(await workbench.api.attachFormation(run.runId, project)))}>
                 <FolderOpen size={14} />{run.groupId ? '打开编队' : '挂载到工作区'}
               </button>

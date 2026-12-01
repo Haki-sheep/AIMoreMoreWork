@@ -137,6 +137,21 @@ internal static partial class WorkbenchTests
         Check(Invalid.GetProperty("code").GetString() == "unsupported_model_thinking" &&
             Formations.List().Count == 2 && Store.ListGroups().Count == 2, "V2.2 review invalid Cursor combination creates no run or group");
 
+        foreach (string instance in new[] { DevinWorkbenchProvider.Instance, OpenCodeWorkbenchProvider.Instance })
+        {
+            var reviewer = new { role = "reviewer", instanceId = instance, displayName = "审核席" };
+            var result = await SendReviewJsonAsync(Http, HttpMethod.Post, PathValue,
+                new { workspaceId = "review-preflight-ws", theme = instance + " 审核", members = new[] { Coordinator, Dsh, Dsh, reviewer } },
+                HttpStatusCode.Created);
+            var formation = result.GetProperty("formation");
+            var run = Formations.Get(formation.GetProperty("runId").GetString()!);
+            var member = run.MemberList.Single(Item => Item.Role == eFormationRole.Reviewer);
+            Check(member.InstanceId == instance && member.Cwd == workspace && member.Project.Length == 0,
+                instance + " reviewer keeps its native instance and uses cwd");
+            var summary = formation.GetProperty("members").EnumerateArray().Single(Item => Item.GetProperty("instanceId").GetString() == instance);
+            Check(summary.GetProperty("provider").GetString() == instance, instance + " reviewer has the correct workbench provider");
+        }
+
         void CheckProjectError(JsonElement Error, string Member, string InstanceId)
         {
             string message = Error.GetProperty("message").GetString()!;

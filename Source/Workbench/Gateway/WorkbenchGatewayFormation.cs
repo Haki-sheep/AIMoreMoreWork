@@ -299,7 +299,7 @@ public sealed partial class WorkbenchGatewayServer
     private async Task<WorkbenchFormationSummary> ApplyFormationActionAsync(string RunId, string Action, CancellationToken Cancellation)
     {
         RequireFormationService();
-        if (Action is not ("pause" or "resume" or "archive" or "unarchive")) throw BadRequest("编队操作必须是 pause、resume、archive 或 unarchive");
+        if (Action is not ("activate" or "pause" or "resume" or "archive" or "unarchive")) throw BadRequest("不支持的编队操作");
         await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
         try { return await ApplyFormationActionCoreAsync(RunId, Action, Cancellation).ConfigureAwait(false); }
         finally { FormationGate.Release(); }
@@ -312,6 +312,7 @@ public sealed partial class WorkbenchGatewayServer
         try
         {
             var Initial = await FindFormationAsync(RunId, Cancellation).ConfigureAwait(false);
+            if (Action == "activate") RequireWritableFormation(Initial);
             if (lifecycle && (Initial.Archived != (Action == "archive") || Initial.LifecycleOperation is { Completed: false }))
             {
                 lock (SeatGate)
@@ -372,7 +373,7 @@ public sealed partial class WorkbenchGatewayServer
             .Count(Attempt => Attempt.State is eFormationAttemptState.Dispatching or eFormationAttemptState.Running or eFormationAttemptState.AwaitingStop),
         GroupId, Run.CreatedAt, Run.MemberList.Select(Member => new WorkbenchFormationMemberSummary(Member.Id, Member.Role,
             Member.DisplayName, Member.InstanceId, FormationProvider(Member.InstanceId), Member.Model, Member.Effort,
-            EmptyAsNull(Member.SessionId), Member.DispatchMode)).ToList());
+            EmptyAsNull(Member.SessionId), Member.DispatchMode)).ToList()) { ActivationState = Run.ActivationState };
 
     private static eWorkbenchProviderKind? FormationProvider(string InstanceId) => SeatProviders.For(InstanceId).Id switch
     {
@@ -380,6 +381,8 @@ public sealed partial class WorkbenchGatewayServer
         CursorRelayRunner.InstanceId => eWorkbenchProviderKind.Cursor,
         DshRelayRunner.InstanceId => eWorkbenchProviderKind.Dsh,
         AntigravityRelayRunner.InstanceId => eWorkbenchProviderKind.Antigravity,
+        OpenCodeWorkbenchProvider.Instance => eWorkbenchProviderKind.Opencode,
+        DevinWorkbenchProvider.Instance => eWorkbenchProviderKind.Devin,
         _ => string.IsNullOrWhiteSpace(InstanceId) ? null : eWorkbenchProviderKind.Codex
     };
 

@@ -5,7 +5,7 @@ internal sealed record AgentCaller(InstanceProfile Profile, string ThreadId, str
 internal readonly record struct RelaySessionIdentity(string InstanceId, string ThreadId)
 {
     public string RootKey => InstanceId + "/" + ThreadId;
-    public static bool IsExternal(string InstanceId) => InstanceId is AntigravityRelayRunner.InstanceId or DshRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or CursorRelayRunner.InstanceId;
+    public static bool IsExternal(string InstanceId) => InstanceId is AntigravityRelayRunner.InstanceId or DshRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or CursorRelayRunner.InstanceId || LocalAgentRelay.IsWorker(InstanceId);
     public static bool PullsResults(string InstanceId) => InstanceId is ClaudeRelayRunner.InstanceId or CursorRelayRunner.InstanceId;
     public static string Kind(string InstanceId) => IsExternal(InstanceId) ? InstanceId : "codex";
 
@@ -18,6 +18,7 @@ internal readonly record struct RelaySessionIdentity(string InstanceId, string T
             DshRelayRunner.InstanceId => new() { Id = Selector, Name = "DeepSeek Harness", HomePath = Settings.Dsh.HomePath },
             ClaudeRelayRunner.InstanceId => ClaudeRelayRunner.Profile,
             CursorRelayRunner.InstanceId => CursorRelayRunner.Profile,
+            _ when LocalAgentRelay.IsWorker(Selector) => LocalAgentRelay.Profile(Selector),
             _ => AgentManagementService.ResolveInstance(Settings, Selector.StartsWith("codex:", StringComparison.Ordinal) ? Selector[6..] : Selector)
         };
     }

@@ -25,6 +25,50 @@ export interface WorkbenchEcosystemAgent {
   configFiles: WorkbenchEcosystemConfigFile[];
 }
 
+export type WorkbenchOpenCodeState = "ready" | "notPaired" | "expired" | "offline" | "incompatible" | "unknown";
+
+export interface WorkbenchOpenCodeConnectionStatus {
+  server: string;
+  serverSource: "env" | "saved" | "cli" | "default" | "manual" | "invalid" | string;
+  state: WorkbenchOpenCodeState;
+  availability: WorkbenchAvailability;
+  statusDetail: string;
+  version: string;
+  hasCredential: boolean;
+  credentialSource: "environment" | "saved" | "none" | "pairing" | string;
+  canAutoPair: boolean;
+  autoPairDetail: string;
+  pairingInProgress: boolean;
+  cliPath?: string;
+  cliManagesServer: boolean;
+  pairedAt?: string;
+}
+
+export interface WorkbenchOpenCodeConnectRequest {
+  server?: string;
+  pairingLink?: string;
+}
+
+export type WorkbenchDevinState = "ready" | "envCredential" | "needsLogin" | "loginPending" | "incompatible" | "offline" | "cliMissing";
+
+export interface WorkbenchDevinConnectionStatus {
+  cliPath?: string;
+  cliSource: "env" | "path" | "desktop" | "uninstall" | "apppath" | "process" | "none" | string;
+  desktopPath?: string;
+  state: WorkbenchDevinState;
+  availability: WorkbenchAvailability;
+  statusDetail: string;
+  version: string;
+  loggedIn: boolean;
+  credentialSource: "cli" | "environment" | "none" | string;
+  cliDetail: string;
+  canLogin: boolean;
+  loginInProgress: boolean;
+  loginUrl?: string;
+  loginCommand: string;
+  manualTokenSupported: boolean;
+}
+
 export type WorkbenchConfigStatus = "available" | "missing" | "invalid";
 
 export interface WorkbenchEcosystemConfigFile {

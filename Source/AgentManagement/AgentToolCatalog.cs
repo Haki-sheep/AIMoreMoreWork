@@ -4,20 +4,20 @@ public static class AgentToolCatalog
 {
     public static object[] Tools() => new object[]
     {
-        Tool("agent_instances", "列出可作为主会话或执行会话的实例 Codex 使用登记 ID 外部端使用 cursor dsh claude antigravity 主会话取自 MCP 宿主绑定", new { }, Array.Empty<string>()),
+        Tool("agent_instances", "列出可作为主会话或执行会话的实例 Codex 使用登记 ID 外部端使用 cursor dsh claude antigravity，执行端另支持 opencode devin，主会话取自 MCP 宿主绑定", new { }, Array.Empty<string>()),
         Tool("dsh_create", "通过 DSH 桌面后台创建可见会话 默认工作区省略 project 或填 default request_id 重试保持不变 不操作窗口", new { request_id = Text(128), title = Text(120), project = Text() }, new[] { "request_id", "title" }),
         Tool("dsh_rename", "重命名指定 DSH 桌面会话 不发送消息", new { session_id = Text(128), title = Text(120) }, new[] { "session_id", "title" }),
         Tool("dsh_send", "向指定 DSH 桌面会话发送消息 返回受理状态 request_id 重试保持不变 不代表完成 联调任务优先使用 agent_start 自动回传", new { session_id = Text(128), request_id = Text(128), message = Text(RelayLimits.MaxTextLength) }, new[] { "session_id", "request_id", "message" }),
         Tool("dsh_reply", "按原 request_id 读取 DSH 回复 轮次完成才 completed=true 不启动模型 仅单次查询 不循环轮询", new { session_id = Text(128), request_id = Text(128) }, new[] { "session_id", "request_id" }),
         Tool("agent_projects", "读取指定实例的本地项目目录 不会启动模型", new { instance = Text() }, new[] { "instance" }),
-        Tool("agent_sessions", "在指定实例中按会话完整名称或 ID 查找 project 可选 省略时包含无项目会话 会话按页读取 重名时需使用 ID", new { instance = Text(), project = Text(), session = Text(), offset = Number(0) }, new[] { "instance" }),
+        Tool("agent_sessions", "在指定实例中按会话完整名称或 ID 查找 project 可选 省略时包含无项目会话 会话按页读取 重名时需使用 ID", new { instance = Text(), project = Text(), cwd = Text(), session = Text(), offset = Number(0) }, new[] { "instance" }),
         Tool("agent_start", "派发已授权联调任务 session 与 create_title 二选一 重试沿用 request_id 等待及验收按返回提示处理", new
         {
-            cwd = new { type = "string", description = "绝对目录 新建 Cursor 或 Claude 默认需要 Antigravity 新建可选 Codex 未指定 project 时按目录匹配项目或在该目录新建" },
+            cwd = new { type = "string", description = "绝对目录 新建 Cursor 或 Claude 默认需要 OpenCode 和 Devin 新建必须提供 Antigravity 新建可选 Codex 未指定 project 时按目录匹配项目或在该目录新建" },
             model = OptionalParameter("Codex Cursor Claude 可用 空模型由 Codex 沿用现有设置"),
             thinking = OptionalParameter("Codex 可选 " + string.Join(" ", RelayLimits.CodexThinkingList) + " 外部端忽略并返回 warnings"),
             cursor_cli_path = OptionalParameter("Cursor CLI 可选绝对路径"),
-            request_id = Text(128), instance = new { type = "string", minLength = 1, description = "Codex 登记实例 或 cursor claude dsh antigravity" },
+            request_id = Text(128), instance = new { type = "string", minLength = 1, description = "Codex 登记实例 或 cursor claude dsh antigravity opencode devin" },
             project = OptionalParameter("Codex 项目或 DSH 工作区 省略时 DSH 新建用默认工作区"),
             session = Text(), create_title = Text(120), title = Text(120), instructions = Text(RelayLimits.MaxTextLength), acceptance = Text(RelayLimits.MaxTextLength),
             review_mode = new { type = new[] { "string", "null" }, @enum = new string?[] { RelayReviewPolicy.CallerSubagent, RelayReviewPolicy.WorkerSelf, RelayReviewPolicy.CallerDirect, "", null }, description = "缺省时写入用 caller_subagent 只读用 caller_direct worker_self 仅 Codex 且 worker_limits.subagent_max 至少为 1 同一请求重试沿用有效模式" },
@@ -26,7 +26,7 @@ public static class AgentToolCatalog
             cross_agent_max = new { type = "integer", minimum = 0, @default = AgentManagementService.DefaultCrossAgentMax, description = "跨实例联调并发 下级遵守上级预算" },
             timeout_minutes = new { type = "integer", minimum = 0, maximum = 1440, description = "等待回报分钟数 默认 60 零表示无限等待" },
             tree_session_max = Number(1), max_depth = new { type = "integer", minimum = 1, maximum = RelayLimits.MaxTreeDepth },
-            worker_limits = new { type = "object", description = "执行方预算 Codex 缺省项继承本层 四种外部执行端缺省项为零", properties = new { subagent_max = Number(0), session_max = Number(0), cross_agent_max = Number(0) }, additionalProperties = false },
+            worker_limits = new { type = "object", description = "执行方预算 Codex 缺省项继承本层 外部执行端缺省项为零", properties = new { subagent_max = Number(0), session_max = Number(0), cross_agent_max = Number(0) }, additionalProperties = false },
             workspace = new { type = "object", properties = new { access = new { type = "string", @enum = new[] { "read_only", "write" } }, write_paths = new { type = "array", items = Text(1024), maxItems = 20 } }, required = new[] { "access" }, additionalProperties = false }
         }, new[] { "request_id", "instance", "title", "instructions", "acceptance", "workspace" }),
         Tool("agent_task", "按任务 ID 读取状态 进度 结果 预算 review_mode 与审核回执 review 可读取收件箱条目正文", new { task_id = Text(128) }, new[] { "task_id" }),
@@ -46,7 +46,7 @@ public static class AgentToolCatalog
         Tool("agent_reconcile", "仅在用户已核对执行任务确实开始后 恢复投递待核对记录并绑定准确执行会话 不重复创建或发送任务", new { task_id = Text(128), session_id = Text(128), confirmed = new { type = "boolean" } }, new[] { "task_id", "session_id", "confirmed" }),
         Tool("agent_doctor", "只读检查实例 桥接 CLI MCP 与 Skill 不启动模型", new
         {
-            instance = new { type = "string", description = "Codex 登记实例 cursor 检查 CLI 与认证 claude 检查 CLI 与网关 dsh 检查桌面认证与工作区 antigravity 检查桌面后台与会话读取" }
+            instance = new { type = "string", description = "Codex 登记实例 cursor 检查 CLI 与认证 claude 检查 CLI 与网关 dsh 检查桌面认证与工作区 antigravity 检查桌面后台与会话读取 opencode 检查共享服务与凭据 devin 检查 ACP 和 CLI 登录" }
         }, Array.Empty<string>())
     };
 

@@ -14,6 +14,23 @@ public sealed partial class FormationConversationLifecycle(Func<ManagerSettings>
             var TargetList = Group.DistinctBy(Item => Item.SessionId).ToList();
             if (Group.Key == DshRelayRunner.InstanceId) ResultList.AddRange(await ReadDshAsync(TargetList, Cancellation));
             else if (Group.Key == AntigravityRelayRunner.InstanceId) ResultList.AddRange(await ReadAntigravityAsync(TargetList, Cancellation));
+            else if (LocalAgentRelay.IsWorker(Group.Key))
+            {
+                using var Provider = LocalAgentRelay.CreateProvider(Group.Key);
+                var Sessions = await Provider.ListExternalSessionsAsync(LoadSettings(), Group.Key, null, Cancellation);
+                var SessionDict = Sessions.ToDictionary(Item => Item.ExternalSessionId, StringComparer.Ordinal);
+                foreach (var Target in TargetList)
+                {
+                    Target.Exists = SessionDict.TryGetValue(Target.SessionId, out var Session);
+                    if (Session is not null)
+                    {
+                        Target.Title = Session.Title;
+                        Target.Busy = Session.Running;
+                    }
+                    Target.Detail = "请在原客户端管理此会话";
+                }
+                ResultList.AddRange(TargetList);
+            }
             else if (Group.Key is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId)
                 ResultList.AddRange(TargetList.Select(Item =>
                 {

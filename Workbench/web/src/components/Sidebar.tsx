@@ -375,7 +375,7 @@ function NewSession({ workbench, workspace, targets, close }: {
     {target && target.availability !== 'ready' && <p className="muted">{target.statusDetail || '此 Agent 当前无法连接'}</p>}
     <div className="segmented" aria-label="会话来源">
       <button type="button" aria-pressed={!attach} onClick={() => setAttach(false)}>新建</button>
-      <button type="button" aria-pressed={attach} disabled={!target || target.availability !== 'ready'} onClick={() => setAttach(true)}>挂载已有会话</button>
+      <button type="button" aria-pressed={attach} disabled={!target || target.availability !== 'ready' || !target.capabilities.supportsExternalHistory} onClick={() => setAttach(true)}>挂载已有会话</button>
     </div>
     {attach && <>
       <label>外部会话<select value={externalId} onChange={(event) => setExternalId(event.target.value)} required>

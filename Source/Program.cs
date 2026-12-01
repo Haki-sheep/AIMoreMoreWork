@@ -81,6 +81,7 @@ public static class Program
                 Writer.WriteLine(Command);
                 return;
             }
+            OpenCodeWorkbenchProvider.CaptureManagerToken();
             var TaskStore = new RelayStore(RelayLimits.Root);
             string CliPath = AgentCliDeployment.LoadPath();
             var Channel = TaskStore.LoadChannel();
@@ -93,7 +94,7 @@ public static class Program
             using var CompatSupervisor = new ResponsesCompatSupervisor(SettingsStore.Load, CliPath, LogError);
             using var Cursor = new CursorRelayRunner();
             using var Dsh = new DshRelayRunner();
-            using var Coordinator = new RelayCoordinator(TaskStore, DesktopBridge, Cursor, Dsh, new ClaudeRelayRunner(), Antigravity: new AntigravityRelayRunner());
+            using var Coordinator = new RelayCoordinator(TaskStore, DesktopBridge, Cursor, Dsh, new ClaudeRelayRunner(), Antigravity: new AntigravityRelayRunner(), EnableLocalAgents: true);
             using var Cancellation = new CancellationTokenSource();
             var RecoveryCancellation = Cancellation.Token;
             var Catalog = new AgentCatalog();
@@ -119,6 +120,7 @@ public static class Program
             {
                 Form.StartInstanceMonitoring();
                 _ = Task.Run(() => RecoverReportsAsync(Coordinator, Form, RecoveryCancellation));
+                _ = Task.Run(() => EnsureDshIntegration(CliPath, RecoveryCancellation), RecoveryCancellation);
                 ScheduleFormation();
                 if (!Background) await HandleCommandAsync(Form, Command);
             });
@@ -149,6 +151,20 @@ public static class Program
     private static async Task ProcessFormationAsync(FormationService Formation, CancellationToken Cancellation)
     {
         try { await Formation.ProcessResultsAsync(Cancellation); }
+        catch (OperationCanceledException) when (Cancellation.IsCancellationRequested) { }
+        catch (Exception Error) { LogError(Error); }
+    }
+
+    private static void EnsureDshIntegration(string CliPath, CancellationToken Cancellation)
+    {
+        try
+        {
+            Cancellation.ThrowIfCancellationRequested();
+            var settings = SettingsStore.Load();
+            string home = SkillDistribution.ResolveDshHome(null, settings.Dsh.HomePath);
+            if (!Directory.Exists(home)) return;
+            DshIntegrationInstaller.Install(settings, CliPath);
+        }
         catch (OperationCanceledException) when (Cancellation.IsCancellationRequested) { }
         catch (Exception Error) { LogError(Error); }
     }

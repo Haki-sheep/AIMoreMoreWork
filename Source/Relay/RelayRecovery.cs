@@ -68,6 +68,18 @@ public sealed partial class RelayCoordinator
 
     private async Task ResumeCoreAsync(RelayTask Item)
     {
+        if (LocalAgentRelay.IsWorker(Item.Channel.WorkerInstance.Id))
+        {
+            if (Item.Channel.WorkerInstance.Id == Workbench.DevinWorkbenchProvider.Instance)
+                throw new InvalidOperationException("Devin ACP 缺少可核对的原轮次终态，请在原会话检查结果");
+            if (LocalAgents is null || Item.Channel.WorkerThreadId.Length == 0 || Item.Outcome.Length != 0)
+                throw new InvalidOperationException("OpenCode 恢复需要仍未回报的原生会话");
+            Item.RecoveryCount++;
+            ReserveSession(Item, eRelayState.Running, "恢复 OpenCode 原轮次观察", Item.Channel.WorkerInstance.Id, Item.Channel.WorkerThreadId);
+            ArmDeadline(Item);
+            LaunchLocalAgent(Item, ObserveOnly: true);
+            return;
+        }
         if (Item.Channel.WorkerInstance.Id == ClaudeRelayRunner.InstanceId)
         {
             if (Item.Outcome.Length != 0 || Item.Channel.WorkerThreadId.Length == 0) throw new InvalidOperationException("Claude Code 续跑需要未回报的原会话");

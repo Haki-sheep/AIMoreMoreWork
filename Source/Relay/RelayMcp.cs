@@ -48,7 +48,7 @@ public static class RelayMcp
             case "initialize":
                 if (!TryText(Parameters, "protocolVersion", out string protocolVersion))
                     return ProtocolError(Id, -32602, "initialize 需要 protocolVersion");
-                Result = new { protocolVersion, capabilities = new { tools = new { } }, serverInfo = new { name = RelayLimits.McpName, version = "1.2.0" }, instructions = "调用方取自 MCP 启动绑定 宿主元数据或当前会话环境 Claude Code 与 Cursor 从 agent_inbox 拉取结果" };
+                Result = new { protocolVersion, capabilities = new { tools = new { } }, serverInfo = new { name = RelayLimits.McpName, version = "1.2.0" }, instructions = "调用方取自 MCP 启动绑定 宿主元数据或当前会话环境 Claude Code 与 Cursor 从 agent_inbox 拉取结果。用户说交给/让/用 OpenCode 执行时必须调用 agent_start 且 instance=opencode；说交给/让/用 Devin 执行时必须调用 agent_start 且 instance=devin。严禁用宿主原生 subagent 的名称冒充 OpenCode 或 Devin。保存 agent_start 返回的真实 task_id 并用 agent_task 跟踪进度与结果。" };
                 break;
             case "ping":
                 Result = new { };
@@ -130,8 +130,13 @@ public static class RelayMcp
     {
         if (BoundThreadId is not null && MetadataThreadId is not null && BoundThreadId != MetadataThreadId)
             throw new InvalidOperationException("宿主会话与 MCP 启动时绑定的会话不一致");
-        return BoundThreadId ?? MetadataThreadId ?? AgentCli.ReadEnvironmentThread(InstanceId, ReadEnvironment)
-            ?? throw new InvalidOperationException("执行器未提供会话元数据或会话环境 请在 MCP 启动时绑定实际会话");
+        string? threadId = BoundThreadId ?? MetadataThreadId ?? AgentCli.ReadEnvironmentThread(InstanceId, ReadEnvironment);
+        if (threadId is null && InstanceId == DshRelayRunner.InstanceId)
+        {
+            try { threadId = DshCallerContext.ReadCurrentThread(SettingsStore.Load(), ReadEnvironment); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        }
+        return threadId ?? throw new InvalidOperationException("执行器未提供会话元数据或会话环境 请在 MCP 启动时绑定实际会话");
     }
 
     public static string ReadThreadId(JsonElement Metadata) => FindThreadId(Metadata)

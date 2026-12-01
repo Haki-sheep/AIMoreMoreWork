@@ -530,7 +530,7 @@ it.each(['cursor', 'antigravity'] as const)('labels an attached %s default hones
 function formationFixture() {
   const linkedGroup = { ...group, formationRunId: 'run-1' }
   const linkedSeat = { ...otherSeat, formationMemberId: 'director' }
-  const run: WorkbenchFormationSummary = { runId: 'run-1', theme: 'Release team', state: 'active', status: 'inProgress', setupOnly: true,
+  const run: WorkbenchFormationSummary = { runId: 'run-1', theme: 'Release team', state: 'active', status: 'inProgress', setupOnly: true, activationState: 'pending',
     archived: false, maxParallel: 2, memberCount: 1, runningCount: 0, createdAt: timestamp,
     members: [{ id: 'director', role: 'coordinator', displayName: 'Lead', instanceId: target.instanceId, provider: 'codex', model: '', effort: '', dispatchMode: 'coordinator' }],
   }
@@ -559,11 +559,12 @@ it('creates a preset formation with coordinator options and selects that coordin
       { role: 'executor', instanceId: target.instanceId, model: '', effort: '', dispatchMode: 'session' }] })
 })
 
-it('lists and attaches a formation and applies the pause and resume actions', async () => {
+it('starts the coordinator of an existing formation, then supports pause, resume and attach', async () => {
   const { formations, result, run } = formationFixture()
   const attachFormation = vi.fn<WorkbenchApi['attachFormation']>(async () => result)
   const formationAction = vi.fn<WorkbenchApi['formationAction']>(async (_id, action) => {
-    const updated = { ...run, state: action === 'pause' ? 'paused' as const : 'active' as const }
+    const updated = { ...formations.runs[0], state: action === 'pause' ? 'paused' as const : 'active' as const,
+      activationState: action === 'activate' ? 'delivered' as const : formations.runs[0].activationState }
     formations.runs = [updated]
     return updated
   })
@@ -574,11 +575,15 @@ it('lists and attaches a formation and applies the pause and resume actions', as
   const dialog = within(screen.getByRole('dialog', { name: '编队' }))
   fireEvent.click(dialog.getByRole('button', { name: '已有编队' }))
   expect(await dialog.findByText('Release team')).toBeTruthy()
+  fireEvent.click(dialog.getByRole('button', { name: '启动统筹' }))
+  expect(await dialog.findByText('待确认需求')).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: '启动统筹' })).toBeNull()
+  await waitFor(() => expect((dialog.getByRole('button', { name: '暂停' }) as HTMLButtonElement).disabled).toBe(false))
   fireEvent.click(dialog.getByRole('button', { name: '暂停' }))
   const resume = await dialog.findByRole('button', { name: '恢复' }) as HTMLButtonElement
   await waitFor(() => expect(resume.disabled).toBe(false))
   fireEvent.click(resume)
-  await waitFor(() => expect(formationAction.mock.calls).toEqual([['run-1', 'pause'], ['run-1', 'resume']]))
+  await waitFor(() => expect(formationAction.mock.calls).toEqual([['run-1', 'activate'], ['run-1', 'pause'], ['run-1', 'resume']]))
   await waitFor(() => expect((dialog.getByRole('button', { name: '挂载到工作区' }) as HTMLButtonElement).disabled).toBe(false))
   fireEvent.click(dialog.getByRole('button', { name: '挂载到工作区' }))
   await waitFor(() => expect(workbench.store.getState().seatId).toBe(otherSeat.id))

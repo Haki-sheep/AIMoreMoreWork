@@ -1,5 +1,7 @@
 ﻿using System.Drawing.Drawing2D;
 
+using CodexInstanceManager.Workbench;
+
 namespace CodexInstanceManager;
 
 /// <summary>
@@ -17,7 +19,9 @@ public static class SeatProviders
         new SeatProvider(CursorRelayRunner.InstanceId, "Cursor CLI", "Cu", eTone.Info, true, false, true),
         new SeatProvider(ClaudeRelayRunner.InstanceId, "Claude Code", "Cl", eTone.Warning, true, false, true),
         new SeatProvider(DshRelayRunner.InstanceId, "DeepSeek Harness", "DS", eTone.Violet, false, false, false),
-        new SeatProvider(AntigravityRelayRunner.InstanceId, "Antigravity", "Ag", eTone.Pink, false, false, true)
+        new SeatProvider(AntigravityRelayRunner.InstanceId, "Antigravity", "Ag", eTone.Pink, false, false, true),
+        new SeatProvider(OpenCodeWorkbenchProvider.Instance, "OpenCode", "OC", eTone.Info, false, false, true),
+        new SeatProvider(DevinWorkbenchProvider.Instance, "Devin Local", "DV", eTone.Accent, false, false, true)
     };
     public static readonly string[] EffortList = { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" };
     public static readonly eFormationRole[] RoleOrder = { eFormationRole.Coordinator, eFormationRole.Executor, eFormationRole.Reviewer, eFormationRole.Outsider, eFormationRole.Learner };
