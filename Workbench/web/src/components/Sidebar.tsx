@@ -9,6 +9,7 @@ import {
 import type {
   WorkbenchAgentTarget, WorkbenchExternalSession, WorkbenchSeatSession, WorkbenchThreadGroup, WorkbenchWorkspace,
 } from '../../../../Source/Workbench/Contracts/workbench.v1'
+import { formationMemberForSeat } from '../store/workbenchStore'
 import type { Workbench } from '../store/workbenchStore'
 import { errorText } from '../lib/api'
 import type { WorkbenchTheme } from '../lib/theme'
@@ -95,7 +96,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
   function visibleMembers(group: WorkbenchThreadGroup, projectName: string) {
     const matchesParent = matches(projectName) || matches(group.title)
     return (membersByGroup.get(group.id) ?? []).filter((seat) => !seat.archived && (matchesParent || matches(seat.title)) &&
-      (filter === 'all' || (filter === 'running' ? seat.running : seatAttention(seat))))
+      (filter === 'all' || (filter === 'running' ? seat.running || formationMemberForSeat(state, seat)?.running : seatAttention(seat))))
   }
 
   async function mutate(key: string, operation: () => Promise<unknown>) {
@@ -116,8 +117,8 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
   }
 
   function seatRow(seat: WorkbenchSeatSession, group: WorkbenchThreadGroup, subtitle?: string) {
-    const member = formations?.runs.find((run) => run.runId === group.formationRunId)?.members
-      .find((entry) => entry.id === seat.formationMemberId)
+    const member = formationMemberForSeat(state, seat)
+    const running = seat.running || member?.running
     const attention = seatAttention(seat)
     return <div className={`tree-row seat-row ${seat.id === seatId ? 'selected' : ''}`} key={seat.id}>
       <button className="tree-link" type="button" aria-label={seat.title} aria-current={seat.id === seatId ? 'page' : undefined}
@@ -128,13 +129,13 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
           {member && <span className="member-role">{formationRoles[member.role]}</span>}
           {subtitle && <span className="member-role truncate">{subtitle}</span>}
         </span>
-        {attention ? <span className="state-dot attention" title="待处理" /> : seat.running && <span className="activity-dot" title="运行中" />}
+        {attention ? <span className="state-dot attention" title="待处理" /> : running && <span className="activity-dot" title="运行中" />}
       </button>
       <time className="row-time" dateTime={seat.updatedAt} aria-hidden="true">{relativeTime(seat.updatedAt)}</time>
       <div className="tree-actions">
         <IconButton label={`重命名 ${seat.title}`} onClick={() => setModal({ type: 'rename', entry: { kind: 'seat', id: seat.id, title: seat.title } })}><Pencil size={13} /></IconButton>
         {!seat.nativeFormationSeat && member?.dispatchMode !== 'native' && <IconButton label={`归档 ${seat.title}`}
-          disabled={seat.running || !!pendingAction || archivingGroupIds.includes(group.id)}
+          disabled={running || !!pendingAction || archivingGroupIds.includes(group.id)}
           onClick={() => group.kind === 'single' && membersByGroup.get(group.id)?.length === 1
             ? groupArchive(group, true) : void mutate(seat.id, () => workbench.archiveSeat(seat.id, true))}><Archive size={14} /></IconButton>}
       </div>

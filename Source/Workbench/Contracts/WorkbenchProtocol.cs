@@ -434,7 +434,8 @@ public sealed record WorkbenchActivitySnapshot(
     DateTimeOffset UpdatedAt);
 
 public sealed record WorkbenchFormationMemberSummary(string Id, eFormationRole Role, string DisplayName, string InstanceId,
-    eWorkbenchProviderKind? Provider, string Model, string Effort, string? SessionId, eFormationDispatchMode DispatchMode);
+    eWorkbenchProviderKind? Provider, string Model, string Effort, string? SessionId, eFormationDispatchMode DispatchMode,
+    bool Running = false, string? LastAttemptId = null);
 
 public sealed record WorkbenchFormationSummary(string RunId, string Theme, eFormationState State, eFormationStatus Status,
     bool SetupOnly, bool Archived, int MaxParallel, int MemberCount, int RunningCount, string? GroupId,

@@ -413,6 +413,8 @@ export interface WorkbenchFormationMemberSummary {
   effort: string;
   sessionId?: string;
   dispatchMode: WorkbenchFormationDispatchMode;
+  running?: boolean;
+  lastAttemptId?: string | null;
 }
 
 export interface WorkbenchFormationSummary {

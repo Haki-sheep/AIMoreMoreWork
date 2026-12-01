@@ -3,6 +3,7 @@ import { useStore } from 'zustand'
 import { ArrowDown, ArrowUp, Brain, Check, ChevronDown, CircleAlert, CircleCheck, Copy, Inbox, LoaderCircle, Monitor, Paperclip, Pencil, Square, TerminalSquare, Wrench, X } from 'lucide-react'
 import type { WorkbenchAgentTarget, WorkbenchApprovalDecision, WorkbenchCommandReceipt, WorkbenchPermissionMode, WorkbenchSeatSession, WorkbenchSendMessageRequest, WorkbenchTranscriptItem } from '../../../../Source/Workbench/Contracts/workbench.v1'
 import type { ComposerDraft, Workbench } from '../store/workbenchStore'
+import { formationMemberForSeat } from '../store/workbenchStore'
 import type { Transcript } from '../store/transcript'
 import { ApiError, errorText } from '../lib/api'
 import { allowedThinking, baseModelSelection, defaultThinkingForModel } from '../lib/modelThinking'
@@ -409,6 +410,7 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
   const [away, setAway] = useState(false)
   const outgoing = useStore(workbench.store, (state) => state.outgoing[seat.id] ?? emptyOutgoing)
   const { items, receipts } = transcript
+  const observedRunning = useStore(workbench.store, (state) => seat.owner === 'formation' && !!formationMemberForSeat(state, seat)?.running)
   const requirement = useStore(workbench.store, (state) => {
     if (seat.owner !== 'workbench' || !seat.formationMemberId) return undefined
     const group = state.groups.find((entry) => entry.id === seat.groupId)
@@ -508,7 +510,8 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
       {!hasContent && !showRequirement ? <div className="chat-empty">
         <div className="empty-icon"><Inbox size={26} strokeWidth={1.5} /></div>
         <h2>{!transcript.ready && online ? '正在同步会话' : title}</h2>
-        <p>{!transcript.ready ? online ? '正在读取消息历史…' : '连接网关后载入消息历史' : '发送第一条消息以开始工作'}</p>
+        <p>{observedRunning ? '席位正在原生 Agent 中执行，正在同步会话…' :
+          !transcript.ready ? online ? '正在读取消息历史…' : '连接网关后载入消息历史' : '发送第一条消息以开始工作'}</p>
       </div> : <ChatOutputContext.Provider value={outputContext}><div className="timeline-content" ref={content}>
         {turns.map((entries, index) => <TimelineTurn key={entries[0].item.itemId} entries={entries} seatId={seat.id}
           workbench={workbench} target={target} online={online} collapse={collapseSteps} typewriter={typewriter}
@@ -537,6 +540,7 @@ const Composer = memo(function Composer({ workbench, seat, target, transcript, o
   const outgoing = useStore(workbench.store, (state) => state.outgoing[seat.id] ?? emptyOutgoing)
   const legacyPermission = useStore(workbench.store, (state) => state.legacyPermissions[seat.id])
   const followUpMode = useStore(workbench.store, (state) => state.preferences.followUpMode)
+  const formationMember = useStore(workbench.store, (state) => formationMemberForSeat(state, seat))
   const cancelling = !!draft.busy
   const input = useRef<HTMLTextAreaElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
@@ -544,7 +548,8 @@ const Composer = memo(function Composer({ workbench, seat, target, transcript, o
   const receipt = transcript.receipts.at(-1)
   const current = pendingReceipt(transcript.receipts)
   const active = seat.running || !!current
-  const readOnly = seat.archived || seat.nativeFormationSeat ||
+  const observing = seat.owner === 'formation' && !!formationMember?.running && !seat.running
+  const readOnly = seat.archived || seat.nativeFormationSeat || formationMember?.dispatchMode === 'native' || observing ||
     seat.owner === 'relay' || (seat.owner === 'formation' && !seat.formationMemberId)
   const permissionMode = draft.permissionMode ?? seat.permissionMode ?? legacyPermission ?? defaultPermissionMode
   const savedModel = baseModelSelection(target, seat.model || '')
@@ -666,7 +671,8 @@ const Composer = memo(function Composer({ workbench, seat, target, transcript, o
       }))} />}
       <ErrorLine>{draft.imageError}</ErrorLine>
       <textarea ref={input} rows={1} value={draft.prompt} readOnly={readOnly} aria-label="消息内容"
-        placeholder={readOnly ? '此席位由编队或联调控制' : !online ? '等待网关连接…' : questionPending ? '请先回答或跳过 Agent 的提问' : '给 Agent 发消息…'} onChange={(event) => edit({ prompt: event.target.value })}
+        placeholder={observing ? '此席位正在原生 Agent 中执行' : readOnly ? '此席位由编队或联调控制' :
+          !online ? '等待网关连接…' : questionPending ? '请先回答或跳过 Agent 的提问' : '给 Agent 发消息…'} onChange={(event) => edit({ prompt: event.target.value })}
         onPaste={(event) => {
           if (!canAddImages) return
           const files = Array.from(event.clipboardData.files ?? [])

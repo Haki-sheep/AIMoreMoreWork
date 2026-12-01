@@ -175,6 +175,67 @@ internal static partial class WorkbenchTests
             "restores an individual session without changing its formation");
     }
 
+    private static async Task TestFormationObservedSeatAsync(string Root, Action<bool, string> Check)
+    {
+        var Now = DateTimeOffset.UtcNow;
+        string Directory = Path.Combine(Root, "observed-formation");
+        var Formations = new FormationStore(Directory);
+        var Run = Formations.Create(new() { Theme = "同步席位", SetupOnly = true, MemberList = FormationPresets.Members("basic", "primary") });
+        var Controller = Run.MemberList.Single(Item => Item.Role == eFormationRole.Coordinator);
+        var Member = Run.MemberList.Single(Item => Item.Role == eFormationRole.Executor);
+        Controller.SessionId = "observed-controller";
+        Member.SessionId = "observed-native";
+        var Attempt = new FormationAttempt
+        {
+            Id = "observed-attempt", MemberId = Member.Id, InstanceId = Member.InstanceId, SessionId = Member.SessionId,
+            ControllerInstanceId = Controller.InstanceId, ControllerSessionId = Controller.SessionId,
+            RequestId = "observed-request", State = eFormationAttemptState.Running, DispatchMode = eFormationDispatchMode.Session
+        };
+        Run.TaskList.Add(new() { Id = "observed-task", Title = "实际派单", State = eFormationTaskState.Running, AttemptList = [Attempt] });
+        SettingsStore.AtomicWrite(Path.Combine(Directory, "formations.json"), JsonSerializer.SerializeToUtf8Bytes(new { RunList = new[] { Run } }));
+
+        var Relay = new RelayStore(Path.Combine(Root, "observed-relay"));
+        var Channel = new RelayChannel { MainInstance = new() { Id = Controller.InstanceId }, MainThreadId = Controller.SessionId,
+            WorkerInstance = new() { Id = Member.InstanceId }, WorkerThreadId = Member.SessionId, WorkingDirectory = Root };
+        typeof(RelayChannel).GetProperty("FormationRunId")!.SetValue(Channel, Run.Id);
+        var TaskItem = new RelayTask
+        {
+            Id = "observed-relay-task", State = eRelayState.Running, Channel = Channel, CreatedAt = Now,
+            RequestKey = Controller.InstanceId + "/" + Controller.SessionId + "/" + Attempt.RequestId, Instructions = "这条任务已交给原生 Agent"
+        };
+        Relay.Save(TaskItem);
+        using var Store = new WorkbenchSessionStore(Path.Combine(Root, "observed-formation.sqlite"));
+        Store.SaveWorkspace(new("observed-ws", "测试工作区", Root, false, null, Now, Now));
+        Store.SaveGroup(new("observed-group", "observed-ws", eWorkbenchGroupKind.Formation, Run.Theme, Run.Id, false, Now, Now));
+        const string SeatId = "observed-seat";
+        Store.SaveSeat(new(SeatId, "observed-group", "observed-ws", eWorkbenchProviderKind.Codex, Member.InstanceId,
+            null, Member.DisplayName, "", "", eWorkbenchSeatOwner.Formation, Member.Id, false, 0, Now, Now));
+        using var Provider = new ReviewProvider(Root) { ImportedItemList = [] };
+        using var Gateway = new WorkbenchGatewayServer(Store, new WorkbenchLeaseRegistry(Relay), new WorkbenchGitService(),
+            new WorkbenchTerminalService(), [Provider], () => new ManagerSettings(), Relay: Relay, Formations: Formations);
+        await Gateway.StartAsync(CancellationToken.None);
+        using var Http = ReviewHttp(Gateway);
+        var Summary = (await GetJsonAsync(Http, "api/v1/formations")).GetProperty("runs")[0].GetProperty("members")[1];
+        Check(Summary.GetProperty("running").GetBoolean() && Summary.GetProperty("sessionId").GetString() == Member.SessionId,
+            "a running native assignment appears on its original member");
+        string historyPath = $"api/v1/seats/{SeatId}/history";
+        var Pending = await GetJsonAsync(Http, historyPath);
+        Check(Store.FindSeat(SeatId)!.ExternalSessionId == Member.SessionId &&
+            Pending.GetProperty("items")[0].GetProperty("text").GetString() == TaskItem.Instructions,
+            "first read binds the real session and shows assignment before native history is available");
+
+        Provider.ImportedItemList =
+        [
+            new("native-user", SeatId, "native-run", eWorkbenchItemKind.UserMessage, eWorkbenchItemStatus.Completed,
+                "[AIMoreMoreWork 联调任务] task_id=" + TaskItem.Id, null, null, 1, Now),
+            new("native-response", SeatId, "native-run", eWorkbenchItemKind.AssistantMessage, eWorkbenchItemStatus.Completed,
+                "原生 Agent 正在整理验证结果", null, null, 2, Now)
+        ];
+        var Following = await GetJsonAsync(Http, historyPath);
+        Check(Following.GetProperty("items").EnumerateArray().Any(Item => Item.GetProperty("itemId").GetString() == "native-response") &&
+            Provider.CreateCount == 0 && Provider.SentList.Count == 0, "native work becomes visible without opening or writing another session");
+    }
+
     private static async Task TestV22ReviewFormationPreflightAsync(string Root, Action<bool, string> Check)
     {
         string workspace = Directory.CreateDirectory(Path.Combine(Root, "v22-review-registered")).FullName;

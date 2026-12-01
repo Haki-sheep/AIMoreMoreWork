@@ -57,6 +57,11 @@ type TerminalMessage = Extract<WorkbenchServerWsMessage, { type: 'terminal.outpu
 
 type Topology = Pick<WorkbenchState, 'workspaces' | 'groups' | 'seats'>
 
+export function formationMemberForSeat(state: Pick<WorkbenchState, 'groups' | 'formations'>, seat: WorkbenchSeatSession) {
+  const runId = state.groups.find((group) => group.id === seat.groupId)?.formationRunId
+  return state.formations?.runs.find((run) => run.runId === runId)?.members.find((member) => member.id === seat.formationMemberId)
+}
+
 function upsert<T extends { id: string }>(items: T[], next: T) {
   return items.some((item) => item.id === next.id) ? items.map((item) => item.id === next.id ? next : item) : [next, ...items]
 }
@@ -77,6 +82,8 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
   let preloadedSettings = false
   const archiveChanges = new Map<string, boolean>()
   let formationVersion = 0
+  let formationTimer: ReturnType<typeof setTimeout> | undefined
+  let observedFormationSeat = ''
   let preferencesVersion = 0
   let queuedPreferences: Partial<WorkbenchPreferences> | undefined
   let savingPreferences: Partial<WorkbenchPreferences> | undefined
@@ -151,6 +158,34 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     return formations
   }
 
+  async function syncFormationView() {
+    const before = store.getState()
+    if (before.connection !== 'online' || !before.bootstrapReady || !before.groups.some((group) => group.formationRunId && !group.archived)) return
+    const formations = await refreshFormations()
+    const current = store.getState()
+    if (current.formations !== formations) return
+    const seat = current.seats.find((entry) => entry.id === current.seatId)
+    const member = seat && formationMemberForSeat(current, seat)
+    if (!seat || seat.archived || seat.running || !member?.sessionId || member.role === 'coordinator' || member.dispatchMode !== 'session') {
+      observedFormationSeat = ''
+      return
+    }
+    const revision = JSON.stringify([seat.id, member.sessionId, member.lastAttemptId, !!member.running])
+    if (revision === observedFormationSeat && !member.running) return
+    const observed = await api.history(seat.id)
+    if (store.getState().seatId !== seat.id) return
+    receiveSnapshot(observed)
+    observedFormationSeat = revision
+  }
+
+  function scheduleFormationView(version: number) {
+    if (version !== startupVersion) return
+    formationTimer = setTimeout(() => {
+      formationTimer = undefined
+      void syncFormationView().catch(reportError).finally(() => scheduleFormationView(version))
+    }, 2_500)
+  }
+
   function updateTranscript(seatId: string, update: (transcript: Transcript) => Transcript) {
     store.setState((state) => {
       if (state.bootstrapReady && !state.seats.some((seat) => seat.id === seatId)) return state
@@ -213,6 +248,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     if (state.seatId === seatId) return
     const seat = state.seats.find((entry) => entry.id === seatId)
     if (seatId && (!seat || seat.archived || state.groups.some((group) => group.id === seat.groupId && group.archived))) return
+    observedFormationSeat = ''
     store.setState({ seatId, workspaceId: seat?.workspaceId ?? state.workspaceId })
     syncSubscription(state.seatId, seatId)
   }
@@ -436,7 +472,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
   const outgoing = createOutgoing(store, api, ({ seat, receipt }) => reconcileSend(seat, receipt), receiveSnapshot)
 
   return {
-    store, api, settings, outgoing, refresh, refreshFormations, reportError, selectWorkspace, selectSeat, setPreferences, checkPreferences, editDraft, addImages, archiveGroup, renameEntry, deleteEntry,
+    store, api, settings, outgoing, refresh, refreshFormations, syncFormationView, reportError, selectWorkspace, selectSeat, setPreferences, checkPreferences, editDraft, addImages, archiveGroup, renameEntry, deleteEntry,
     async archiveSeat(seatId: string, archived: boolean) {
       const updated = await api.archiveSeat(seatId, archived)
       patchTopology({ seats: upsert(store.getState().seats, updated) })
@@ -464,12 +500,14 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     },
     start() {
       const version = ++startupVersion
+      if (formationTimer) clearTimeout(formationTimer)
       const authentication = prepareAuthentication?.()
       function connect() {
         if (version !== startupVersion) return
         resumeBootstrap = false
         void refresh()
         ws.start()
+        scheduleFormationView(version)
       }
       if (!authentication) {
         connect()
@@ -483,6 +521,9 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     },
     stop() {
       startupVersion++
+      if (formationTimer) clearTimeout(formationTimer)
+      formationTimer = undefined
+      observedFormationSeat = ''
       bootVersion++
       formationVersion++
       for (const timer of gapTimers.values()) clearTimeout(timer)

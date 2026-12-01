@@ -553,6 +553,32 @@ function formationFixture() {
   } }
 }
 
+it('shows a native formation turn on the original seat and releases the composer when it finishes', async () => {
+  const { formations, result, run } = formationFixture()
+  const executor = { ...seat, owner: 'formation' as const, formationMemberId: 'worker' }
+  const native = { ...executor, externalSessionId: 'native-worker' }
+  let running = true
+  const readFormations = () => ({ ...formations, runs: [{ ...run, members: [{
+    ...run.members[0], id: 'worker', role: 'executor' as const, dispatchMode: 'session' as const,
+    running, sessionId: native.externalSessionId, lastAttemptId: 'assigned-run',
+  }] }] })
+  const history = vi.fn<WorkbenchApi['history']>(async () => ({ seat: native, receipts: [], watermarkSeq: 0,
+    items: [item('原生会话里的执行消息')], deliveryUnknownPending: false }))
+  const workbench = openWorkbench({ ...bootstrap, groups: [result.group], seats: [executor] }, { formations: async () => readFormations(), history })
+  render(<App workbench={workbench} />)
+
+  await act(async () => workbench.syncFormationView())
+  expect(history).toHaveBeenCalledExactlyOnceWith(seat.id)
+  expect(screen.getByText('原生会话里的执行消息')).toBeTruthy()
+  expect(sidebar().getByTitle('运行中')).toBeTruthy()
+  expect(screen.getByRole('textbox', { name: '消息内容' })).toHaveProperty('readOnly', true)
+
+  running = false
+  await act(async () => workbench.syncFormationView())
+  expect(sidebar().queryByTitle('运行中')).toBeNull()
+  expect(screen.getByRole('textbox', { name: '消息内容' })).toHaveProperty('readOnly', false)
+})
+
 it('creates a preset formation with coordinator options and selects that coordinator', async () => {
   const { formations, result } = formationFixture()
   const createFormation = vi.fn<WorkbenchApi['createFormation']>(async () => result)

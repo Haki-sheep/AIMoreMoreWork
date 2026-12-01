@@ -88,6 +88,8 @@ public sealed partial class WorkbenchGatewayServer
 
     private async Task<WorkbenchHistoryResponse> ReadSeatHistoryAsync(string SeatId, CancellationToken Cancellation)
     {
+        if (await ReadObservedFormationHistoryAsync(SeatId, Cancellation).ConfigureAwait(false) is { } FormationHistory)
+            return FormationHistory;
         WorkbenchHistoryResponse Snapshot;
         lock (SeatGate) Snapshot = ReadHistory(SeatId);
         var Seat = Snapshot.Seat;

@@ -429,12 +429,23 @@ public sealed partial class WorkbenchGatewayServer
     private static WorkbenchFormationPresetSummary DescribePreset(string Id, string Name, string Description) =>
         new(Id, Name, Description, FormationPresets.Members(Id, "").Select(Member => Member.Role).ToList());
 
-    private static WorkbenchFormationSummary SummarizeFormation(FormationRun Run, string? GroupId) => new(Run.Id, Run.Theme, Run.State,
-        Run.Status, Run.SetupOnly, Run.Archived, Run.MaxParallel, Run.MemberList.Count, Run.TaskList.SelectMany(Task => Task.AttemptList)
-            .Count(Attempt => Attempt.State is eFormationAttemptState.Dispatching or eFormationAttemptState.Running or eFormationAttemptState.AwaitingStop),
-        GroupId, Run.CreatedAt, Run.MemberList.Select(Member => new WorkbenchFormationMemberSummary(Member.Id, Member.Role,
-            Member.DisplayName, Member.InstanceId, FormationProvider(Member.InstanceId), Member.Model, Member.Effort,
-            EmptyAsNull(Member.SessionId), Member.DispatchMode)).ToList(), Run.RevisionList.LastOrDefault()?.Requirement ?? "");
+    private static WorkbenchFormationSummary SummarizeFormation(FormationRun Run, string? GroupId)
+    {
+        var Attempts = Run.TaskList.SelectMany(Task => Task.AttemptList).ToLookup(Attempt => Attempt.MemberId);
+        var Members = Run.MemberList.Select(Member =>
+        {
+            var AttemptList = Attempts[Member.Id];
+            return new WorkbenchFormationMemberSummary(Member.Id, Member.Role, Member.DisplayName, Member.InstanceId,
+                FormationProvider(Member.InstanceId), Member.Model, Member.Effort, EmptyAsNull(Member.SessionId), Member.DispatchMode,
+                AttemptList.Any(ObservedFormationAttemptRunning), AttemptList.LastOrDefault()?.Id);
+        }).ToList();
+        return new(Run.Id, Run.Theme, Run.State, Run.Status, Run.SetupOnly, Run.Archived, Run.MaxParallel, Members.Count,
+            Attempts.SelectMany(Item => Item).Count(ObservedFormationAttemptRunning), GroupId, Run.CreatedAt, Members,
+            Run.RevisionList.LastOrDefault()?.Requirement ?? "");
+    }
+
+    private static bool ObservedFormationAttemptRunning(FormationAttempt Attempt) =>
+        Attempt.State is eFormationAttemptState.Dispatching or eFormationAttemptState.Running or eFormationAttemptState.AwaitingStop;
 
     private static eWorkbenchProviderKind? FormationProvider(string InstanceId) => SeatProviders.For(InstanceId).Id switch
     {
