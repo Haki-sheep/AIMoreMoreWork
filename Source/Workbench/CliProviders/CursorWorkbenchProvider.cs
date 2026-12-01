@@ -55,42 +55,51 @@ public sealed class CursorWorkbenchProvider : IWorkbenchProvider, IWorkbenchForm
 
     public async Task<List<WorkbenchAgentTarget>> ProbeTargetsAsync(ManagerSettings Settings, CancellationToken Cancellation)
     {
-        var eAvailability = eWorkbenchAvailability.Ready;
-        string detail;
+        using var ProbeLifetime = CancellationTokenSource.CreateLinkedTokenSource(Cancellation, Lifetime.Token);
+        Cancellation = ProbeLifetime.Token;
+        Cancellation.ThrowIfCancellationRequested();
         CursorWorkbenchEndpoint? Endpoint = null;
-        Task<WorkbenchTargetQuota?>? QuotaTask = null;
         try
         {
-            Endpoint = await GetEndpointAsync(Settings, Cancellation).ConfigureAwait(false);
-            QuotaTask = ReadQuotaAsync(Endpoint.CliPath, Cancellation);
-            var Auth = await ProbeAuthenticationAsync(Endpoint.CliPath, Cancellation).ConfigureAwait(false);
-            eAvailability = Auth.Availability;
-            detail = Endpoint.ModeDetail + " · " + Auth.Detail;
+            var eAvailability = eWorkbenchAvailability.Ready;
+            string detail;
+            Task<WorkbenchTargetQuota?>? QuotaTask = null;
+            try
+            {
+                string path = CursorCli.ResolvePath(CliWorkbenchJson.Optional(Settings.Cursor.CliPath));
+                string cwd = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                Endpoint = await OpenAsync(path, cwd, Cancellation).ConfigureAwait(false);
+                QuotaTask = ReadQuotaAsync(Endpoint.CliPath, Cancellation);
+                var Auth = await ProbeAuthenticationAsync(Endpoint.CliPath, Cancellation).ConfigureAwait(false);
+                eAvailability = Auth.Availability;
+                detail = Endpoint.ModeDetail + " · " + Auth.Detail;
+            }
+            catch (CliRpcException Error) when (Error.CodeValue == -32000)
+            {
+                eAvailability = eWorkbenchAvailability.NeedsLogin;
+                detail = "Cursor 需要 CLI 登录或环境凭据 · " + Error.Message;
+            }
+            catch (Exception Error) when (Error is IOException or TimeoutException or InvalidOperationException or InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                eAvailability = eWorkbenchAvailability.Unavailable;
+                detail = Error.Message + " · 执行需要 CLI 登录或环境凭据";
+            }
+            bool acp = Endpoint?.Rpc is not null;
+            bool history = Endpoint?.CanLoad == true;
+            bool supportsPermissionMode = acp && history;
+            var Models = Endpoint is null ? new CursorWorkbenchModels([], default, Settings.Cursor.Model, "", null, "")
+                : await ReadModelsAsync(Endpoint, Settings.Cursor.Model, Cancellation).ConfigureAwait(false);
+            if (!Models.HasDirectory && Endpoint is not null) detail += " · Cursor 模型目录不可用";
+            var Capabilities = new WorkbenchProviderCapabilities(eWorkbenchStreamMode.Delta, Endpoint is not null, acp,
+                Endpoint is not null, Endpoint is not null && (CanSelectModel(Endpoint) || Models.HasDirectory), Models.ThinkingList.Count > 0,
+                history, history ? "acp-session-load" : "workbench-stored-items", true,
+                SupportsImages: Endpoint?.CanSendImages == true, SupportsPermissionMode: supportsPermissionMode,
+                PermissionModeDescriptions: supportsPermissionMode ? DescribePermissionModes() : null);
+            var Quota = QuotaTask is null ? null : await QuotaTask.ConfigureAwait(false);
+            return [new(InstanceId, Kind, InstanceId, "Cursor CLI", "CU", "#383D47", eAvailability, detail, Models.DefaultModel,
+                Models.ModelList, Models.ThinkingList, Capabilities, "/avatars/grok.png", Models.DefaultThinking, Models.ModelThinkingDict, Models.AliasDict, Quota)];
         }
-        catch (CliRpcException Error) when (Error.CodeValue == -32000)
-        {
-            eAvailability = eWorkbenchAvailability.NeedsLogin;
-            detail = "Cursor 需要 CLI 登录或环境凭据 · " + Error.Message;
-        }
-        catch (Exception Error) when (Error is IOException or TimeoutException or InvalidOperationException or InvalidDataException or System.ComponentModel.Win32Exception)
-        {
-            eAvailability = eWorkbenchAvailability.Unavailable;
-            detail = Error.Message + " · 执行需要 CLI 登录或环境凭据";
-        }
-        bool acp = Endpoint?.Rpc is not null;
-        bool history = Endpoint?.CanLoad == true;
-        bool supportsPermissionMode = acp && history;
-        var Models = Endpoint is null ? new CursorWorkbenchModels([], default, Settings.Cursor.Model, "", null, "")
-            : await ReadModelsAsync(Endpoint, Settings.Cursor.Model, Cancellation).ConfigureAwait(false);
-        if (!Models.HasDirectory && Endpoint is not null) detail += " · Cursor 模型目录不可用";
-        var Capabilities = new WorkbenchProviderCapabilities(eWorkbenchStreamMode.Delta, Endpoint is not null, acp,
-            Endpoint is not null, Endpoint is not null && (CanSelectModel(Endpoint) || Models.HasDirectory), Models.ThinkingList.Count > 0,
-            history, history ? "acp-session-load" : "workbench-stored-items", true,
-            SupportsImages: Endpoint?.CanSendImages == true, SupportsPermissionMode: supportsPermissionMode,
-            PermissionModeDescriptions: supportsPermissionMode ? DescribePermissionModes() : null);
-        var Quota = QuotaTask is null ? null : await QuotaTask.ConfigureAwait(false);
-        return [new(InstanceId, Kind, InstanceId, "Cursor CLI", "CU", "#383D47", eAvailability, detail, Models.DefaultModel,
-            Models.ModelList, Models.ThinkingList, Capabilities, "/avatars/grok.png", Models.DefaultThinking, Models.ModelThinkingDict, Models.AliasDict, Quota)];
+        finally { Endpoint?.Dispose(); }
     }
 
     internal static Dictionary<eWorkbenchPermissionMode, string> DescribePermissionModes() => new()
