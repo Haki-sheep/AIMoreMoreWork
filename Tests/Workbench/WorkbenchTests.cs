@@ -69,6 +69,7 @@ internal static partial class WorkbenchTests
             Console.WriteLine("[wb] TestV22ReviewBlockers...");
             await TestV22ReviewImagesAsync(Root, Check);
             await TestV22ReviewFormationPreflightAsync(Root, Check);
+            await TestExternalWorkbenchCoordinatorAsync(Root, Check);
             await TestV22ReviewSubagentsAsync(Root, Check);
             Console.WriteLine("[wb] TestV3PreferencesPermissionAndNoise...");
             await TestV3PreferencesPermissionAndNoiseAsync(Root, Check);

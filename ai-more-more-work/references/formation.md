@@ -4,6 +4,8 @@
 
 ## 创建与管理
 
+工作台「新建编队」的「统筹实例」可选择已连接的本机 Agent。非 Codex 统筹在工作台收到首条消息时绑定独立会话和编队凭据，后续在该会话派单和验收。此类统筹使用独立会话派发，审核和外援席也使用独立会话。旧版桌面编队页的原生子代理配置使用 Codex 统筹。
+
 新建界面填写问题并配置头像席位、拟推理强度和子代理上限。点开席位头像可选工作区：Codex 选当前实例的项目，DSH 选已登记的工作区，Cursor、Claude Code 和 Antigravity 选文件夹，原生子代理沿用统筹工作区。问题同时作为初始需求交给统筹，以及会话标题的第一部分。会话标题为「问题 MM-dd 职位」，同一职位的后续席位附序号。统筹首次派发时才新建执行席位的独立会话。执行者最多四席，可混用模型。审核与外援默认使用原生子代理，也可切换为独立会话。
 
 选择统筹后，新建界面按统筹的子代理上限配置默认席位。上限为 4 时配置两审核两外援，3 时配置两审核一外援，2 时配置一审核一外援，1 时配置一审核并由统筹兼任外援。默认席位按需启动。有多个原生审核席位时，省略 `reviewer_id` 会优先选择未完任务较少的席位。
@@ -12,7 +14,7 @@ CLI 的空编队请求为 `{"operation_id":"稳定标识","formation":{"setup_on
 
 本机人工操作使用 `formation <action> --operator true --json-file <文件>`。CLI 自动读取管理器发放并用 Windows 当前用户加密的操作凭据；管理器重启会轮换凭据。`MMCODEX_FORMATION_OPERATOR_TOKEN` 仅作为显式覆盖，不要输出或复制凭据。角色调用继续使用各自会话身份和成员凭据。
 
-`create` 的 JSON 包含 `operation_id` 和 `formation`。最简 formation 为 `{"theme":"测试编队","requirement":"交付目标","preset":"basic"}`；`basic` 是统筹加一执行，`reviewed` 是统筹加两执行加一审核。可加 `instance_id`、`model`、`effort` 批量配置，也可使用原有 `template_id` 或 `member_list` 精确指定。创建只登记席位；`activate` 才创建并启动统筹。用户已授权测试编队时可以绑定当前真实会话为统筹，由当前会话直接通过 CLI 登记、派发和验收，避免向自己重复发送启动包。
+`create` 的 JSON 包含 `operation_id` 和 `formation`。最简 formation 为 `{"theme":"测试编队","requirement":"交付目标","preset":"basic"}`；`basic` 是统筹加一执行，`reviewed` 是统筹加两执行加一审核。可加 `instance_id`、`model`、`effort` 批量配置，也可使用原有 `template_id` 或 `member_list` 精确指定。创建只登记席位。Codex 统筹可通过 `activate` 创建并接收启动包，非 Codex 统筹通过工作台首条消息启动。用户已授权测试编队时可以绑定当前真实会话为统筹，由当前会话直接通过 CLI 登记、派发和验收，避免向自己重复发送启动包。
 
 在「新建编队 → 使用模板」选中模板后，点击「删除模板」并确认。已用该模板创建的编队保留原有席位。人工也可先用 `formation templates` 查询模板，再调用 `formation template-delete`，请求包含 `template_id`、`version` 和 `operation_id`。
 
@@ -32,8 +34,8 @@ Codex 与 Antigravity 支持原生删除，DeepSeek Harness 在删除编队时�
 
 ## 统筹任务
 
-1. 由用户在编队界面创建并准备编队。统筹须绑定真实 Codex 会话，CLI 可指定已有会话，界面默认由管理器新建。启动消息提供编队 ID 及该角色的调用凭据。空编队须等待用户在会话中说明需求，再用 `context` 保存已确认内容；携带需求创建的 CLI 编队按启动包继续。投递状态不明时先由用户核对原会话。
-2. 统筹调用 CLI 时保持宿主的 `CODEX_HOME` 和 `CODEX_THREAD_ID`，在调用的 PowerShell 子进程设置启动消息提供的 `MMCODEX_FORMATION_MEMBER_TOKEN`。凭据仅用于本编队调用，禁止写入文件、项目配置、长期环境或回报。
+1. 由用户在编队界面创建并准备编队。统筹绑定所选 Agent 的真实会话，启动消息提供编队 ID 及角色凭据。空编队须由用户在会话中说明需求，再用 `context` 保存已确认内容。投递状态不明时先核对原会话。
+2. Codex 统筹调用 CLI 时沿用宿主的 `CODEX_HOME` 和 `CODEX_THREAD_ID`。其他 Agent 统筹使用启动消息给出的 `--caller-instance` 和 `--caller-thread`。在调用的 PowerShell 子进程设置 `MMCODEX_FORMATION_MEMBER_TOKEN`。凭据仅用于本编队调用，禁止写入文件、项目配置、长期环境或回报。
 3. 用 `formation show` 读取编队状态、席位、最新需求和一页任务摘要，JSON 提供 `run_id`。用 `formation task-show` 读取单项任务和最近记录摘要，JSON 提供 `run_id` 和 `task_id`。
 4. 用 `formation task` 登记任务，提供 `run_id`、`operation_id`、`title`、`instructions`、`acceptance`、`executor_id`、`workspace`。省略 `reviewer_id` 时使用已经配置的原生审核，显式空值由统筹验收，独立审核填写席位 ID。只读填写 `{"access":"read_only"}`，写入填写 `{"access":"write","write_paths":["实际绝对路径"]}`。
 5. 用 `formation dispatch` 派发，JSON 提供 `run_id`、`task_id`、`operation_id`，执行用 `kind=execute`。启动包逐席列出模型、拟推理强度、子代理上限和席位 ID，同角色多席按序编号。独立 Codex 派发按模型公布的档位选最近值，等距选较低档。档位未知或执行端沿用会话配置时使用默认。每个写请求使用稳定的 `operation_id`，同一请求重试保持 ID 和内容。

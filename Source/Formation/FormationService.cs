@@ -101,7 +101,8 @@ public sealed partial class FormationService
                     foreach (var Member in Run.MemberList)
                     {
                         ValidateMember(Member, Controller);
-                        if (Member.Role == eFormationRole.Coordinator && Member.SessionId.Length != 0) VerifyCodexSession(Member, Member.SessionId);
+                        if (Member.Role == eFormationRole.Coordinator && Member.SessionId.Length != 0 && !IsExternal(Member.InstanceId))
+                            VerifyCodexSession(Member, Member.SessionId);
                     }
                     return Run;
                 });
@@ -194,6 +195,7 @@ public sealed partial class FormationService
             return Run.MemberList.Single(Item => Item.Role == eFormationRole.Coordinator);
         });
         if (Controller.SessionId.Length == 0) throw new InvalidOperationException("统筹会话尚未创建 请先启动统筹");
+        if (IsExternal(Controller.InstanceId)) throw new InvalidOperationException("请在工作台的已有编队中打开此统筹会话");
         if (Agents is null) throw new InvalidOperationException("当前管理器没有接入会话导航");
         var Profile = LoadSettings().InstanceList.Single(Item => Item.Id == Controller.InstanceId);
         using (var Database = ConversationDatabase.Open(Path.Combine(Profile.HomePath, "state_5.sqlite"), true))
@@ -245,9 +247,9 @@ public sealed partial class FormationService
                 var Controller = Run.MemberList.Single(Item => Item.Role == eFormationRole.Coordinator);
                 ValidateMember(Target, Controller);
                 if (Member is not null && (Member.SessionId != Target.SessionId || Member.InstanceId != Target.InstanceId)) RequireWorkbenchMemberIdle(Member);
-                if (Target.Role == eFormationRole.Coordinator && Target.SubagentMax == 0 &&
+                if (Target.Role == eFormationRole.Coordinator && (IsExternal(Target.InstanceId) || Target.SubagentMax == 0) &&
                     Run.MemberList.Any(Item => Item.DispatchMode == eFormationDispatchMode.Native))
-                    throw new InvalidOperationException("编队仍有原生席位 统筹需要配置子代理预算");
+                    throw new InvalidOperationException("编队仍有原生子代理席位 统筹须支持原生子代理并配置预算");
                 if (Member is not null && Member.Role == eFormationRole.Coordinator &&
                     Member.SubagentMax != Target.SubagentMax && SameMemberConfiguration(Member, Target))
                 {
@@ -320,7 +322,8 @@ public sealed partial class FormationService
         {
             var Run = FormationStore.RequireRun(Database, RunId);
             var Member = RequireMember(Run, MemberId);
-            if (Member.Role != eFormationRole.Coordinator || IsExternal(Member.InstanceId)) throw new InvalidOperationException("只有 Codex 统筹支持预先新建");
+            if (Member.Role != eFormationRole.Coordinator) throw new InvalidOperationException("预先新建只适用于统筹");
+            if (IsExternal(Member.InstanceId)) throw new InvalidOperationException("请先在工作台打开该编队并向统筹发送首条消息");
             if (Member.SessionId.Length != 0) return (Member, Run);
             if (Run.EventList.Any(Item => Item.Kind == Intent)) throw new InvalidOperationException("统筹会话创建已发起 请核对已创建会话并使用 bind");
             FormationStore.AddEvent(Run, "operator", Intent, RequestId);
@@ -401,16 +404,16 @@ public sealed partial class FormationService
         RequireLifecycleEditable(Run);
         if (Run.RemovedFromView || Run.CardDeleted) throw new InvalidOperationException("编队已移除或删除");
         var Member = RequireMember(Run, MemberId);
-        if (Member.Role != eFormationRole.Coordinator || Member.DispatchMode == eFormationDispatchMode.Native ||
-            IsExternal(Member.InstanceId) || Member.InstanceId != InstanceId)
-            throw new InvalidOperationException("只有当前编队的真实 Codex 统筹席位可以新建会话");
+        if (Member.Role != eFormationRole.Coordinator || Member.DispatchMode == eFormationDispatchMode.Native || Member.InstanceId != InstanceId)
+            throw new InvalidOperationException("只有当前编队的统筹席位可以创建独立会话");
         return Member;
     }
 
     private static void RequireWorkbenchMemberIdle(FormationMember Member)
     {
-        if (Workbench.WorkbenchLeaseRegistry.IsHeldByWorkbench(Member.InstanceId, Member.SessionId))
-            throw new InvalidOperationException("工作台正在向此原生会话发送消息 请等待本轮结束后换绑或归档");
+        if (Workbench.WorkbenchLeaseRegistry.IsHeldByWorkbench(Member.InstanceId, Member.SessionId) ||
+            Workbench.WorkbenchLeaseRegistry.IsHeldByExternalSend(Member.InstanceId, Member.SessionId, out _))
+            throw new InvalidOperationException("当前正在向此原生会话发送消息 请等待本轮结束后换绑或归档");
     }
 
     private static bool SameMemberConfiguration(FormationMember Left, FormationMember Right) =>
@@ -446,7 +449,7 @@ public sealed partial class FormationService
             Member.InstanceId = Controller.InstanceId;
         }
         if (!IsExternal(Member.InstanceId)) Member.InstanceId = AgentManagementService.ResolveInstance(LoadSettings(), Member.InstanceId).Id;
-        if (Member.Role == eFormationRole.Coordinator && IsExternal(Member.InstanceId)) throw new InvalidOperationException("统筹须绑定真实 Codex 会话");
+        if (Member.Role == eFormationRole.Coordinator && IsExternal(Member.InstanceId)) Member.SubagentMax = 0;
         if (Member.Project.Length != 0 && Member.InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId)
             throw new InvalidOperationException("该执行端使用 cwd 指定工作目录 " + Member.InstanceId);
         if (Member.Cwd.Length != 0 && (!IsExternal(Member.InstanceId) || Member.InstanceId == DshRelayRunner.InstanceId))

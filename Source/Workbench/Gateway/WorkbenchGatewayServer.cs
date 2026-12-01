@@ -1175,6 +1175,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
     private async Task RunTurnAsync(WorkbenchSeatSession Seat, ActiveTurn Turn)
     {
         (IWorkbenchProvider Provider, ManagerSettings Settings, string ExternalId)? CreatedSession = null;
+        FormationService.WorkbenchActivation? Activation = null;
         try
         {
             eWorkbenchCommandState eState;
@@ -1193,7 +1194,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 {
                     if (FormationRunId is not null)
                     {
-                        if (MemberId is null || Seat.Provider != eWorkbenchProviderKind.Codex) throw Conflict("只有 Codex 统筹席位可以创建编队会话");
+                        if (MemberId is null) throw Conflict("工作台席位未关联编队统筹");
                         TargetExternalId = await RequireFormationService().EnsureWorkbenchCoordinatorAsync(FormationRunId, MemberId, Seat.InstanceId, async () =>
                         {
                             string Id = await CreateSessionAsync().ConfigureAwait(false);
@@ -1274,9 +1275,14 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                         return true;
                     });
                     PublishEvents(EventList);
+                    if (FormationRunId is not null && Seat.Provider != eWorkbenchProviderKind.Codex)
+                        Activation = RequireFormationService().BeginWorkbenchActivation(FormationRunId, MemberId!, Seat.InstanceId,
+                            TargetExternalId, Turn.Request.ClientRequestId);
                     Turn.DispatchStarted = true;
                     var Request = Seat.Provider == eWorkbenchProviderKind.Codex ? Turn.Request
                         : Turn.Request with { AgentInstructions = FollowUpInstructions(Turn.QuestionToken, Turn.Request.Prompt) };
+                    if (Activation is not null)
+                        Request = Request with { AgentInstructions = Activation.Prompt + "\n" + Request.AgentInstructions };
                     return Provider.SendMessageAsync(Settings, Seat, Request, Event => RecordProviderEvent(Turn, Event), Turn.Token);
                 }
             }
@@ -1288,7 +1294,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             }
             catch (Exception Error)
             {
-                Trace.TraceError("Workbench provider {0} seat {1}: {2}", Seat.Provider, Seat.Id, Error);
+                Trace.TraceError("Workbench provider {0} seat {1}: {2}", Seat.Provider, Seat.Id,
+                    Activation is null ? Error.ToString() : Error.ToString().Replace(Activation.Credential, "[redacted]", StringComparison.Ordinal));
                 eState = eWorkbenchCommandState.Failed;
                 ErrorMessage = Error.Message;
             }
@@ -1304,6 +1311,11 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                         (eState, ErrorMessage) = (eWorkbenchCommandState.Cancelled, "");
                 }
                 Turn.Finishing = true;
+                if (Activation is not null)
+                {
+                    ErrorMessage = ErrorMessage.Replace(Activation.Credential, "[redacted]", StringComparison.Ordinal);
+                    RequireFormationService().FinishWorkbenchActivation(Activation, eState == eWorkbenchCommandState.Completed, ErrorMessage);
+                }
                 FinishTurn(Turn, eState, ErrorMessage);
             }
         }

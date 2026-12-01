@@ -14,8 +14,7 @@ const desktopModel = (target?: WorkbenchAgentTarget) => target?.provider === 'an
 const targetOf = (targets: WorkbenchAgentTarget[], row: FormationSeat) => targets.find((target) => target.key === row.targetKey)
 
 export function newFormationSeat(role: WorkbenchFormationRole, targets: WorkbenchAgentTarget[], id: string): FormationSeat {
-  const options = role === 'coordinator' ? targets.filter((target) => target.provider === 'codex') : targets
-  const target = options.find((entry) => entry.availability === 'ready') ?? options[0]
+  const target = targets.find((entry) => entry.availability === 'ready') ?? (role === 'coordinator' ? undefined : targets[0])
   return { id, role, targetKey: target?.key ?? '', model: '', effort: '' }
 }
 
@@ -29,7 +28,10 @@ function effortOptions(row: FormationSeat, rows: FormationSeat[], targets: Workb
 
 export function formationMembers(rows: FormationSeat[], targets: WorkbenchAgentTarget[]): WorkbenchFormationMemberRequest[] | undefined {
   if (!rows.some((row) => row.role === 'executor') || rows.length > 64 ||
-      rows.some((row) => !targetOf(targets, row)) || rows.filter((row) => row.role === 'coordinator').length !== 1) return undefined
+      rows.some((row) => {
+        const target = targetOf(targets, row)
+        return !target || (row.role === 'coordinator' && target.availability !== 'ready')
+      }) || rows.filter((row) => row.role === 'coordinator').length !== 1) return undefined
   return rows.map((row) => {
     const target = targetOf(targets, row)!
     const effort = effortOptions(row, rows, targets).includes(row.effort) ? row.effort : ''
@@ -77,13 +79,12 @@ export function FormationSeats({ rows, targets, update }: {
       const target = targetOf(targets, row)
       const leader = row.role === 'coordinator'
       const name = leader ? '统筹' : `席位 ${index + 1}`
-      const options = leader ? targets.filter((entry) => entry.provider === 'codex') : targets
       const effortList = effortOptions(row, rows, targets)
       const defaultEffort = defaultThinkingForModel(target, row.model)
       const models = target ? [...new Set(target.modelList.filter((model) => model && model !== target.defaultModel))] : []
       return <article className="formation-seat" key={row.id} aria-label={name}>
-        <header><AgentMark target={target} provider={leader ? 'codex' : undefined} />
-          {leader ? <div><strong>统筹</strong><span className="muted">统筹由 Codex 担任</span></div> :
+        <header><AgentMark target={target} />
+          {leader ? <strong>统筹</strong> :
             <select aria-label={`${name}角色`} value={row.role} onChange={(event) => changeSeat(row, { role: event.target.value as WorkbenchFormationRole })}>
               {roles.map((role) => <option key={role} value={role} disabled={role !== row.role && (count(role) >= limits[role] ||
                 (row.role === 'executor' && count('executor') === 1))}>{formationRoles[role]}</option>)}
@@ -93,8 +94,8 @@ export function FormationSeats({ rows, targets, update }: {
         </header>
         <label>{leader ? '统筹实例' : 'Agent'}<select aria-label={leader ? '统筹实例' : `${name} Agent`} value={row.targetKey}
           onChange={(event) => changeSeat(row, { targetKey: event.target.value, model: '' })}>
-          {!options.length && <option value="">{leader ? '未发现 Codex 实例' : '未发现 Agent'}</option>}
-          {options.map((entry) => <option key={entry.key} value={entry.key}>{entry.displayName}</option>)}
+          {!row.targetKey && <option value="">{leader ? '请选择已连接的 Agent' : '未发现 Agent'}</option>}
+          {targets.map((entry) => <option key={entry.key} value={entry.key} disabled={leader && entry.availability !== 'ready'}>{entry.displayName}</option>)}
         </select></label>
         {target && <div className="formation-field-grid">
           {!desktopModel(target) && target.capabilities.supportsModelSelection ? <label>模型<select aria-label={`${name}模型`} value={row.model}

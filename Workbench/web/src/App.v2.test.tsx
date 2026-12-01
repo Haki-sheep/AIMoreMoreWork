@@ -793,6 +793,11 @@ it('configures a formation across all five agents and shares effort between Code
   fireEvent.click(sidebar().getByRole('button', { name: '拉编队' }))
   const dialog = within(screen.getByRole('dialog', { name: '编队' }))
   const effort = await dialog.findByRole('combobox', { name: '席位 2思考档位' })
+  const coordinator = dialog.getByRole('combobox', { name: '统筹实例' })
+  fireEvent.change(coordinator, { target: { value: 'dsh' } })
+  expect(dialog.queryByRole('combobox', { name: '统筹模型' })).toBeNull()
+  fireEvent.change(coordinator, { target: { value: 'claude' } })
+  fireEvent.change(dialog.getByRole('combobox', { name: '统筹模型' }), { target: { value: 'sonnet-plus' } })
   fireEvent.change(effort, { target: { value: 'high' } })
   fireEvent.click(dialog.getByRole('button', { name: '添加执行' }))
   expect(dialog.getByRole('combobox', { name: '席位 3思考档位' })).toHaveProperty('value', 'high')
@@ -815,7 +820,7 @@ it('configures a formation across all five agents and shares effort between Code
   fireEvent.click(dialog.getByRole('button', { name: '创建编队' }))
   await waitFor(() => expect(createFormation).toHaveBeenCalledTimes(1))
   expect(createFormation.mock.calls[0][0].members?.map(({ role, instanceId, model, effort }) => [role, instanceId, model, effort])).toEqual([
-    ['coordinator', target.instanceId, '', ''], ['executor', target.instanceId, '', 'low'], ['executor', target.instanceId, '', 'low'],
+    ['coordinator', 'claude', 'sonnet-plus', ''], ['executor', target.instanceId, '', 'low'], ['executor', target.instanceId, '', 'low'],
     ['reviewer', 'cursor', 'claude-sonnet-4-6-thinking', 'medium'], ['outsider', 'antigravity', '', ''], ['learner', 'dsh', '', ''], ['outsider', 'claude', 'sonnet-plus', ''],
   ])
 })

@@ -15,6 +15,7 @@ public sealed partial class FormationService
     private sealed class FormationWaitException(string Message) : InvalidOperationException(Message) { }
     private sealed record FormationNotice(string Key, string Text);
     private sealed record ActivationPlan(FormationRun Run, string Prompt, eFormationDeliveryState PreviousState);
+    internal sealed record WorkbenchActivation(string RunId, string Prompt, string Credential);
 
     public event Action? Changed;
 
@@ -277,6 +278,7 @@ public sealed partial class FormationService
         });
     }
 
+    #region Activation
     private async Task<object> ActivateAsync(JsonElement Arguments, CancellationToken Cancellation)
     {
         if (Activate is null) throw new InvalidOperationException("当前管理器没有接入真实统筹启动消息");
@@ -292,6 +294,7 @@ public sealed partial class FormationService
             if (Initial.State != eFormationState.Active) throw new InvalidOperationException("只有启动中的编队可发送启动包");
             if (Member.SessionId.Length == 0)
             {
+                if (IsExternal(Member.InstanceId)) throw new InvalidOperationException("请先在工作台打开该编队并向统筹发送首条消息");
                 var CreateArguments = JsonSerializer.SerializeToElement(new { run_id = RunId, member_id = Member.Id, mode = "create", operation_id = RequestId });
                 await MemberAsync(CreateArguments, Cancellation);
             }
@@ -346,23 +349,69 @@ public sealed partial class FormationService
             return Run;
         });
 
-    private static string BuildActivationPrompt(FormationRun Run, string Credential)
+    internal WorkbenchActivation? BeginWorkbenchActivation(string RunId, string MemberId, string InstanceId, string SessionId, string RequestId)
+    {
+        if (!ActivationDict.TryAdd(RunId, 0)) throw new InvalidOperationException("编队启动正在进行");
+        WorkbenchActivation? Activation = null;
+        try
+        {
+            string Credential = NewCredential();
+            Activation = Store.Update(Database =>
+            {
+                var Run = FormationStore.RequireRun(Database, RunId);
+                var Controller = RequireWorkbenchCoordinator(Run, MemberId, InstanceId);
+                if (Controller.SessionId != SessionId) throw new InvalidOperationException("统筹会话已变化");
+                if (Run.State != eFormationState.Active || Run.ActivationState != eFormationDeliveryState.Pending) return null;
+                Database.CredentialDict[MemberKey(Run, Controller)] = FormationStore.Digest(Credential);
+                Run.ActivationState = eFormationDeliveryState.Dispatching;
+                FormationStore.AddEvent(Run, "workbench", "activation_requested", RequestId);
+                return new WorkbenchActivation(RunId, BuildActivationPrompt(Run, Credential, HasUserPrompt: true), Credential);
+            });
+            return Activation;
+        }
+        finally
+        {
+            if (Activation is null) ActivationDict.TryRemove(RunId, out _);
+        }
+    }
+
+    internal void FinishWorkbenchActivation(WorkbenchActivation Activation, bool Delivered, string Detail)
+    {
+        try
+        {
+            SaveActivation(Activation.RunId, Delivered ? eFormationDeliveryState.Delivered : eFormationDeliveryState.DeliveryUnknown,
+                Detail.Replace(Activation.Credential, "[redacted]", StringComparison.Ordinal));
+        }
+        finally { ActivationDict.TryRemove(Activation.RunId, out _); }
+        Changed?.Invoke();
+    }
+
+    private static string BuildActivationPrompt(FormationRun Run, string Credential, bool HasUserPrompt = false)
     {
         var Revision = Run.RevisionList[^1];
         string CliPath = AgentCliDeployment.LoadPath().Replace("'", "''");
+        var Controller = Run.MemberList.Single(Item => Item.Role == eFormationRole.Coordinator);
+        bool external = IsExternal(Controller.InstanceId);
         string Preparation = Run.SetupOnly
-            ? "当前仅完成编队配置，尚无业务需求。简短说明编队已就绪，然后等待用户在本会话提出任务。不要自行编造需求、登记或派发任务。收到并确认需求后，先用 formation context 保存 requirement 和可选 context，再制定计划和派发。\n"
+            ? (HasUserPrompt ? "当前仅完成编队配置。若用户当前消息已提出明确业务需求，先用 formation context 保存 requirement 和可选 context，再制定计划和派发。否则简短说明编队已就绪，等待需求。\n"
+              : "当前仅完成编队配置，尚无业务需求。简短说明编队已就绪，然后等待用户在本会话提出任务。不要自行编造需求、登记或派发任务。收到并确认需求后，先用 formation context 保存 requirement 和可选 context，再制定计划和派发。\n")
             : $"以下是用户创建编队时提交的初始需求。范围明确时，本轮登记任务并派发给配置的执行者，首次派发时新建该席位的独立会话。\n需求\n{Revision.Requirement}\n上下文\n{Revision.Context}\n";
+        string NativeInstructions = external ? "通过编队接口派发独立 Agent 会话，本席原生子代理预算为 0。" :
+            $"你的原生子代理预算为 {Controller.SubagentMax}，仍受宿主额度约束。原生审核与外援只在 formation dispatch 返回 can_spawn=true 时启动一次。" +
+            "使用宿主真正的 spawn_agent，使用返回的 task_name、prompt 和 model；参考 preferred_effort 和 effort，按该宿主对模型开放的档位选择实际强度。额度或工具不足时据实报告。" +
+            "使用 native-bind 登记真实 Agent ID 和宿主阶段。收到原生回报并由宿主明确确认本轮结束或停止后，用 native-report 提交结果和证据。仅收到停止请求回执不算已停止。响应丢失或投递未知先用宿主工具核对，不重复创建。\n";
+        string Identity = external
+            ? $" --caller-instance '{Controller.InstanceId}' --caller-thread '{Controller.SessionId.Replace("'", "''")}'" : "";
         return $"[AIMoreMoreWork 编队启动]\n你是此编队的统筹。编队 ID {Run.Id}，主题 {Run.Theme}。\n" + Preparation + FormatSeatPlan(Run) +
             "通过 AIMoreMoreWork.Cli.exe formation show 读取席位与现有任务，task-show 查看指定任务，通过 task 登记新任务，dispatch 启动执行。按需指定审核席位，工具会自动回收结果、派发审核和返工。" +
             "无审核席位的提交由你按原验收标准使用 review 处理。任务全部通过后用 complete 提交交付总结。需要外援时等待管理器的人工作业停止核对。\n" +
-            $"你的原生子代理预算为 {Run.MemberList.Single(Item => Item.Role == eFormationRole.Coordinator).SubagentMax}，仍受宿主额度约束。原生审核与外援只在 formation dispatch 返回 can_spawn=true 时启动一次。" +
-            "使用宿主真正的 spawn_agent，使用返回的 task_name、prompt 和 model；参考 preferred_effort 和 effort，按该宿主对模型开放的档位选择实际强度。额度或工具不足时据实报告。" +
+            NativeInstructions +
             "遇到 run_in_coordinator=true 时在本会话直接接手，完成后通过 formation submit 交由审核。" +
-            "使用 native-bind 登记真实 Agent ID 和宿主阶段。收到原生回报并由宿主明确确认本轮结束或停止后，用 native-report 提交结果和证据。仅收到停止请求回执不算已停止。响应丢失或投递未知先用宿主工具核对，不重复创建。\n" +
-            "每次调用在当前 PowerShell 子进程设置本编队凭据，只用于调用编队 CLI。不得写入项目、回报或系统环境。保持宿主实际会话身份。\n" +
-            $"$env:MMCODEX_FORMATION_MEMBER_TOKEN = '{Credential}'\n& '{CliPath}' formation help\n";
+            "\n每次调用在当前 PowerShell 子进程设置本编队凭据，只用于调用编队 CLI。不得写入项目、回报或系统环境。保持宿主实际会话身份。\n" +
+            $"$env:MMCODEX_FORMATION_MEMBER_TOKEN = '{Credential}'\n& '{CliPath}' formation help\n" +
+            (external ? $"角色命令统一用 & '{CliPath}' formation <action>{Identity} --json-file <临时 JSON 绝对路径>。\n" : "");
     }
+    #endregion
 
     private static string FormatSeatPlan(FormationRun Run)
     {

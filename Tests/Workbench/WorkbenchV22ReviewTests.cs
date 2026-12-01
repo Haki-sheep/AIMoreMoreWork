@@ -74,6 +74,57 @@ internal static partial class WorkbenchTests
 
     #region Formation preflight
 
+    private static async Task TestExternalWorkbenchCoordinatorAsync(string Root, Action<bool, string> Check)
+    {
+        const string InstanceId = ClaudeRelayRunner.InstanceId;
+        var Now = DateTimeOffset.UtcNow;
+        var Settings = new ManagerSettings();
+        var Formations = new FormationStore(Path.Combine(Root, "external-coordinator"));
+        var Formation = new FormationService(Formations, Settings, Conversations: new FormationLifecycleTests.Fake());
+        using var Store = new WorkbenchSessionStore(Path.Combine(Root, "external-coordinator.sqlite"));
+        var Workspace = Store.SaveWorkspace(new("external-coordinator-ws", "测试工作区", Root, false, null, Now, Now));
+        using var Provider = new ReviewProvider(Root, eWorkbenchProviderKind.Claude, InstanceId);
+        using var Gateway = new WorkbenchGatewayServer(Store, new WorkbenchLeaseRegistry(), new WorkbenchGitService(),
+            new WorkbenchTerminalService(), [Provider], () => Settings, Formations: Formations, Formation: Formation);
+        await Gateway.StartAsync(CancellationToken.None);
+        using var Http = ReviewHttp(Gateway);
+        var Created = await SendReviewJsonAsync(Http, HttpMethod.Post, "api/v1/formations", new
+        {
+            workspaceId = Workspace.Id,
+            members = new[] { new { role = "coordinator", instanceId = InstanceId }, new { role = "executor", instanceId = InstanceId } }
+        }, HttpStatusCode.Created);
+        string runId = Created.GetProperty("formation").GetProperty("runId").GetString()!;
+        var Seat = Created.GetProperty("seats").EnumerateArray().Single(Item => Item.GetProperty("owner").GetString() == "workbench");
+        string seatId = Seat.GetProperty("id").GetString()!;
+        Check(Seat.GetProperty("provider").GetString() == "claude" && Provider.CreateCount == 0, "external coordinator is selected and created on first message");
+
+        string messagePath = $"api/v1/seats/{seatId}/messages";
+        await SendReviewJsonAsync(Http, HttpMethod.Post, messagePath,
+            new { clientRequestId = "external-start", prompt = "开始统筹" }, HttpStatusCode.Accepted);
+        await WaitReviewCompletedAsync(Store, seatId, "external-start");
+        var Run = Formations.Get(runId);
+        var Controller = Run.MemberList.Single(Item => Item.Role == eFormationRole.Coordinator);
+        Check(Run.ActivationState == eFormationDeliveryState.Delivered && Controller.SessionId == "review-created" &&
+            Controller.Cwd == Root && Controller.SubagentMax == 0 && Provider.CreateCount == 1, "external coordinator binds its native session and workspace");
+        var Instructions = typeof(WorkbenchSendRequest).GetProperty("AgentInstructions", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        string prompt = (string)Instructions.GetValue(Provider.LastRequest)!;
+        string credential = System.Text.RegularExpressions.Regex.Match(prompt, "MMCODEX_FORMATION_MEMBER_TOKEN = '([A-F0-9]{64})'").Groups[1].Value;
+        Check(credential.Length == 64 && prompt.Contains("--caller-instance 'claude' --caller-thread 'review-created'") &&
+            Store.ListItems(seatId).All(Item => !Item.Text.Contains(credential)), "startup targets the bound CLI identity and keeps the credential out of displayed messages");
+        var Context = JsonSerializer.SerializeToElement(new
+        {
+            @operator = false, credential, arguments = new { run_id = runId, operation_id = "external-context", requirement = "测试统筹权限" }
+        });
+        await FormationCli.HandleRequestAsync(Formation, new RelayRequest(InstanceId, Controller.SessionId, "formation_context", Context), CancellationToken.None);
+        Check(!Formations.Get(runId).SetupOnly, "the selected coordinator can invoke formation commands under its own credential");
+
+        await SendReviewJsonAsync(Http, HttpMethod.Post, messagePath,
+            new { clientRequestId = "external-continue", prompt = "继续统筹" }, HttpStatusCode.Accepted);
+        await WaitReviewCompletedAsync(Store, seatId, "external-continue");
+        Check(Provider.CreateCount == 1 && Provider.SentList.All(Item => Item.SessionId == Controller.SessionId) &&
+            ((string?)Instructions.GetValue(Provider.LastRequest))?.Contains(credential) != true, "subsequent messages reuse the external coordinator without resending its credential");
+    }
+
     private static async Task TestV22ReviewFormationPreflightAsync(string Root, Action<bool, string> Check)
     {
         string workspace = Directory.CreateDirectory(Path.Combine(Root, "v22-review-registered")).FullName;

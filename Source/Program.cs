@@ -100,11 +100,12 @@ public static class Program
             var Catalog = new AgentCatalog();
             var AgentService = new AgentManagementService(TaskStore, Coordinator, Catalog, CliPath);
             var FormationStore = new FormationStore(Path.Combine(ManagerPaths.Root, "formation"));
+            WorkbenchRuntime? FormationWorkbench = null;
             var Formation = new FormationService(FormationStore, SettingsStore.Load, AgentService, TaskStore, Catalog,
-                Notify: (Run, Prompt) => SendFormationMessageAsync(DesktopBridge, SettingsStore.Load, Run, Prompt, false, RecoveryCancellation),
-                Activate: (Run, Prompt, Token) => SendFormationMessageAsync(DesktopBridge, SettingsStore.Load, Run, Prompt, true, Token));
+                Notify: (Run, Prompt) => SendFormationMessageAsync(DesktopBridge, SettingsStore.Load, Run, Prompt, false, RecoveryCancellation, FormationWorkbench),
+                Activate: (Run, Prompt, Token) => SendFormationMessageAsync(DesktopBridge, SettingsStore.Load, Run, Prompt, true, Token, FormationWorkbench));
             FormationOperatorCredential.Save(Formation.IssueOperatorCredential());
-            using var Workbench = new WorkbenchRuntime(SettingsStore.Load, TaskStore, Formations: FormationStore, Formation: Formation);
+            using var Workbench = FormationWorkbench = new WorkbenchRuntime(SettingsStore.Load, TaskStore, Formations: FormationStore, Formation: Formation);
             using var Form = new MainForm(SettingsStore.Load(), false, TaskStore, Coordinator, Formation, FormationStore, Workbench);
             _ = Form.Handle;
             using var Context = new ApplicationContext();
@@ -154,9 +155,17 @@ public static class Program
         catch (Exception Error) { LogError(Error); }
     }
 
-    public static async Task SendFormationMessageAsync(IRelayBridge Bridge, Func<ManagerSettings> LoadSettings, FormationRun Run, string Prompt, bool Start, CancellationToken Cancellation)
+    public static async Task SendFormationMessageAsync(IRelayBridge Bridge, Func<ManagerSettings> LoadSettings, FormationRun Run, string Prompt, bool Start,
+        CancellationToken Cancellation, WorkbenchRuntime? Workbench = null)
     {
         var Controller = Run.MemberList.Single(Member => Member.Role == eFormationRole.Coordinator);
+        if (SeatProviders.IsExternal(Controller.InstanceId))
+        {
+            if (Workbench is null) throw new InvalidOperationException("当前管理器未接入此统筹的工作台会话");
+            var Gateway = await Workbench.EnsureStartedAsync(Cancellation).ConfigureAwait(false);
+            await Gateway.SendExternalFormationMessageAsync(Run.Id, Controller, Prompt, Cancellation).ConfigureAwait(false);
+            return;
+        }
         var Profile = AgentManagementService.ResolveInstance(LoadSettings(), Controller.InstanceId);
         if (Start && Bridge is DesktopRelayBridge)
         {

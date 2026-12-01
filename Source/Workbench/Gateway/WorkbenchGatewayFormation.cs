@@ -91,6 +91,10 @@ public sealed partial class WorkbenchGatewayServer
             }
             await FormationService.ValidateWorkbenchProjectsAsync(MemberList, Cancellation).ConfigureAwait(false);
             await ResolveFormationModelsAsync(MemberList, Cancellation).ConfigureAwait(false);
+            if (MemberList.FirstOrDefault(Member => Member.Role == eFormationRole.Coordinator) is { } Coordinator &&
+                SeatProviders.IsExternal(Coordinator.InstanceId) && FormationProvider(Coordinator.InstanceId) is { } eProvider &&
+                (await FindTargetAsync(eProvider, Coordinator.InstanceId, Cancellation).ConfigureAwait(false))?.Availability != eWorkbenchAvailability.Ready)
+                throw Conflict("所选统筹 Agent 未连接，请刷新本机 Agent 后重试");
 
             var Request = new FormationCreate
             {
@@ -284,8 +288,39 @@ public sealed partial class WorkbenchGatewayServer
     private static void CheckFormationWorkspace(FormationRun Run, string RootPath)
     {
         var Coordinator = Run.MemberList.Single(Member => Member.Role == eFormationRole.Coordinator);
-        if (Path.IsPathFullyQualified(Coordinator.Project) && !ManagerPaths.Same(Coordinator.Project, RootPath))
-            throw Conflict("统筹会话的项目目录与工作区不匹配");
+        string Directory = SeatProviders.For(Coordinator.InstanceId).UsesCwd ? Coordinator.Cwd : Coordinator.Project;
+        if (Path.IsPathFullyQualified(Directory) && !ManagerPaths.Same(Directory, RootPath))
+            throw Conflict("统筹会话的工作目录与工作区不匹配");
+    }
+
+    internal async Task SendExternalFormationMessageAsync(string RunId, FormationMember Controller, string Prompt, CancellationToken Cancellation)
+    {
+        WorkbenchSeatSession Seat;
+        string Cwd;
+        lock (SeatGate)
+        {
+            var Group = FindFormationGroup(RunId) ?? throw new InvalidOperationException("请先在工作台打开此编队");
+            Seat = Store.ListSeats(Group.Id).Single(Item => Item.FormationMemberId == Controller.Id);
+            if (Group.Archived || Controller.SessionId != Seat.ExternalSessionId || Controller.InstanceId != Seat.InstanceId)
+                throw new InvalidOperationException("工作台统筹会话绑定已变化");
+            Cwd = SeatWorkingDirectory(Seat);
+        }
+        string requestId = Guid.NewGuid().ToString("D");
+        string holder = "formation-message:" + requestId;
+        if (!WorkbenchLeaseRegistry.TryAcquireExternalSend(Seat.InstanceId, Controller.SessionId, holder, out string conflict))
+            throw new WorkbenchSessionBusyException(Seat.InstanceId, Controller.SessionId, conflict, "统筹会话忙或有待核对的投递 " + conflict);
+        try
+        {
+            using var Deadline = CancellationTokenSource.CreateLinkedTokenSource(Cancellation);
+            Deadline.CancelAfter(TimeSpan.FromMinutes(2));
+            var Provider = RequireProvider(Seat.Provider);
+            await RequireNativeCursorPermissionAsync(Seat, Seat.PermissionMode, Deadline.Token).ConfigureAwait(false);
+            var Request = new WorkbenchSendRequest(Seat.Id, requestId, Prompt, Seat.Model, Seat.Thinking, Cwd) { PermissionMode = Seat.PermissionMode };
+            var Receipt = await Provider.SendMessageAsync(LoadSettings(), Seat, Request, _ => Task.CompletedTask, Deadline.Token).ConfigureAwait(false);
+            if (Receipt.ClientRequestId != requestId || Receipt.SeatId != Seat.Id || Receipt.State != eWorkbenchCommandState.Completed)
+                throw new IOException("统筹消息未确认完成 " + Receipt.ErrorMessage);
+        }
+        finally { WorkbenchLeaseRegistry.ReleaseExternalSend(Seat.InstanceId, Controller.SessionId, holder); }
     }
 
     private FormationRun? ReadFormationRun(string RunId) => Formations is not null

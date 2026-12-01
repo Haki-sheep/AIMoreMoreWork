@@ -5,11 +5,11 @@ namespace CodexInstanceManager;
 public static class FormationCli
 {
     public const string Help = """
-        formation <action> [--json-file <UTF-8 JSON>] [--operator true]
+        formation <action> [--json-file <UTF-8 JSON>] [--operator true | --caller-instance <ID> --caller-thread <ID>]
         action: list create show task-show templates template-save template-delete member task activate dispatch native-bind native-report submit review reconcile takeover pause resume context complete open lifecycle-preview archive unarchive delete
         写入请求提供 operation_id 同一请求重试须保留原 ID 和内容
         人工调用使用 --operator true 自动读取当前 Windows 用户的本机凭据 可用 MMCODEX_FORMATION_OPERATOR_TOKEN 显式覆盖
-        角色调用使用当前 CODEX_HOME CODEX_THREAD_ID 及 MMCODEX_FORMATION_MEMBER_TOKEN
+        角色调用使用当前会话身份及 MMCODEX_FORMATION_MEMBER_TOKEN 外部统筹使用启动包提供的会话标识
         独立会话使用 Relay 回传 原生轮次由真实统筹用宿主工具执行并回传 reconcile 核对原轮次
         list      [offset] 返回编队摘要页
         show      run_id [offset] 返回编队和任务摘要页
@@ -65,11 +65,15 @@ public static class FormationCli
             for (int Index = 2; Index < ArgumentList.Length; Index += 2)
             {
                 string Key = ArgumentList[Index];
-                if (Index + 1 >= ArgumentList.Length || Key is not ("--json-file" or "--operator") ||
+                if (Index + 1 >= ArgumentList.Length || Key is not ("--json-file" or "--operator" or "--caller-instance" or "--caller-thread") ||
                     !OptionDict.TryAdd(Key, ArgumentList[Index + 1])) throw new InvalidOperationException("编队命令参数未知或重复 " + Key);
             }
             bool Operator = OptionDict.TryGetValue("--operator", out string? Mode);
             if (Operator && Mode != "true") throw new InvalidOperationException("--operator 必须为 true");
+            string? CallerInstance = OptionDict.GetValueOrDefault("--caller-instance");
+            string? CallerThread = OptionDict.GetValueOrDefault("--caller-thread");
+            if (Operator && (CallerInstance is not null || CallerThread is not null))
+                throw new InvalidOperationException("人工操作不能指定角色会话身份");
             string InstanceId = "";
             string ThreadId = "";
             string Credential = Environment.GetEnvironmentVariable(Operator ? "MMCODEX_FORMATION_OPERATOR_TOKEN" : "MMCODEX_FORMATION_MEMBER_TOKEN")
@@ -78,10 +82,9 @@ public static class FormationCli
             if (!Operator)
             {
                 var Settings = (LoadSettings ?? SettingsStore.Load)();
-                string Home = ManagerPaths.CurrentCodexHome() ?? throw new InvalidOperationException("编队角色需要实际 CODEX_HOME");
-                InstanceId = Settings.InstanceList.SingleOrDefault(Value => ManagerPaths.Same(Value.HomePath, Home))?.Id
-                    ?? throw new InvalidOperationException("编队角色的 CODEX_HOME 未匹配已登记实例");
-                ThreadId = Environment.GetEnvironmentVariable("CODEX_THREAD_ID") ?? throw new InvalidOperationException("编队角色需要实际 CODEX_THREAD_ID");
+                var Identity = AgentCli.ResolveCaller(Settings, CallerInstance, CallerThread, Environment.GetEnvironmentVariable);
+                InstanceId = Identity.InstanceId;
+                ThreadId = Identity.ThreadId;
             }
             var Arguments = JsonSerializer.SerializeToElement(new { });
             if (OptionDict.TryGetValue("--json-file", out string? FilePath))

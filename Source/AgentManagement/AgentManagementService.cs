@@ -227,7 +227,7 @@ public sealed partial class AgentManagementService
     {
         if (!Guid.TryParseExact(FormationRunId, "N", out _)) throw new InvalidOperationException("编队运行 ID 无效");
         var Settings = LoadSettings();
-        var Caller = ResolveInstance(Settings, InstanceId);
+        var Caller = RelaySessionIdentity.ResolveProfile(Settings, InstanceId);
         if (SeatProviders.IsExternal(Text(Arguments, "instance")))
         {
             var Request = JsonNode.Parse(Arguments.GetRawText())!.AsObject();
