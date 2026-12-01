@@ -36,6 +36,7 @@ internal static class NavigationUiTests
                 Console.WriteLine("Navigation fixture shown");
                 Application.DoEvents();
                 var Navigation = Form.Controls.OfType<ThemeTabControl>().Single();
+                Count += VerifyBackgroundLifetime(Form, Navigation);
                 if (Form.Text != "MieDeck" || Navigation.BrandTitle != "MieDeck")
                     throw new Exception("主窗口与侧栏名称必须显示 MieDeck");
                 Count++;
@@ -100,6 +101,24 @@ internal static class NavigationUiTests
             if (!ManagerPaths.IsUnder(Root, Path.GetTempPath())) throw new IOException("导航测试清理越界");
             if (Directory.Exists(Root)) Directory.Delete(Root, true);
         }
+    }
+
+    private static int VerifyBackgroundLifetime(MainForm Form, ThemeTabControl Navigation)
+    {
+        var Flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var Artwork = typeof(ThemeTabControl).GetField("BackgroundArtwork", Flags)!;
+        var Cache = typeof(ThemeTabControl).GetField("BackgroundCache", Flags)!;
+        Navigation.Refresh();
+        if (Artwork.GetValue(Navigation) is null || Cache.GetValue(Navigation) is null)
+            throw new Exception("显示旧管理页后应持有原始背景和绘制缓存");
+        Form.Hide();
+        if (Artwork.GetValue(Navigation) is not null || Cache.GetValue(Navigation) is not null)
+            throw new Exception("隐藏旧管理窗口后应释放两张背景位图");
+        Form.Show();
+        Navigation.Refresh();
+        if (Artwork.GetValue(Navigation) is null || Cache.GetValue(Navigation) is null)
+            throw new Exception("重开旧管理窗口应重新绘制背景");
+        return 3;
     }
 
     private static int VerifyBranding(string Root)

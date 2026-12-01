@@ -279,13 +279,7 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
         return base.ProcessCmdKey(ref Message, KeyData);
     }
 
-    protected override void OnVisibleChanged(EventArgs Event)
-    {
-        base.OnVisibleChanged(Event);
-        if (!Visible) ReleaseBackground();
-    }
-
-    private void ReleaseBackground()
+    internal void ReleaseBackground()
     {
         BackgroundCache?.Dispose();
         BackgroundCache = null;

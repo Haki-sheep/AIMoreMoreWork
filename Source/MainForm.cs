@@ -79,6 +79,7 @@ public sealed class MainForm : Form
         MainTabs.WorkbenchRequested += (_, _) => SafeAction(ShowWorkbench);
         Controls.Add(MainTabs);
         HandleCreated += (_, _) => Theme.ApplyTitleBar(this);
+        VisibleChanged += (_, _) => { if (!Visible) MainTabs.ReleaseBackground(); };
 
         var TrayMenu = new ContextMenuStrip();
         TrayMenu.Items.Add("打开工作台", null, (_, _) => SafeAction(ShowWorkbench));
