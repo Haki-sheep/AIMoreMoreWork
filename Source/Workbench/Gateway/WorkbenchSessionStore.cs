@@ -248,6 +248,25 @@ public sealed partial class WorkbenchSessionStore : IWorkbenchSessionStore
     public WorkbenchSeatSession? FindSeat(string SeatId) =>
         ReadSeats("SELECT data,last_seq,permission_mode,title_customized FROM seats WHERE id=$id", ("$id", SeatId)).SingleOrDefault();
 
+    internal static bool ReadFormationSeatArchived(string DatabasePath, string RunId, string MemberId)
+    {
+        if (!File.Exists(DatabasePath)) return false;
+        using var Database = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = DatabasePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 2
+        }.ToString());
+        Database.Open();
+        using var Query = Database.CreateCommand();
+        Query.CommandText = """
+            SELECT EXISTS(SELECT 1 FROM seats JOIN groups ON groups.id=seats.group_id
+                WHERE json_extract(groups.data,'$.formationRunId')=$run
+                AND json_extract(seats.data,'$.formationMemberId')=$member AND json_extract(seats.data,'$.archived')=1)
+            """;
+        Query.Parameters.AddWithValue("$run", RunId);
+        Query.Parameters.AddWithValue("$member", MemberId);
+        return (long)Query.ExecuteScalar()! != 0;
+    }
+
     public WorkbenchSeatSession SaveSeat(WorkbenchSeatSession Seat)
     {
         long seq = Use("""

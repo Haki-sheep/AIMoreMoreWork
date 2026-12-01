@@ -212,7 +212,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     const state = store.getState()
     if (state.seatId === seatId) return
     const seat = state.seats.find((entry) => entry.id === seatId)
-    if (seatId && (!seat || state.groups.some((group) => group.id === seat.groupId && group.archived))) return
+    if (seatId && (!seat || seat.archived || state.groups.some((group) => group.id === seat.groupId && group.archived))) return
     store.setState({ seatId, workspaceId: seat?.workspaceId ?? state.workspaceId })
     syncSubscription(state.seatId, seatId)
   }
@@ -230,7 +230,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     const groups = patch.groups ?? state.groups
     const seats = patch.seats ?? state.seats
     const activeGroups = new Set(groups.filter((group) => !group.archived).map((group) => group.id))
-    const active = seats.filter((seat) => activeGroups.has(seat.groupId))
+    const active = seats.filter((seat) => !seat.archived && activeGroups.has(seat.groupId))
     const workspaceId = project ?? (workspaces.some((workspace) => workspace.id === state.workspaceId) ? state.workspaceId : workspaces[0]?.id ?? '')
     const selected = active.find((seat) => seat.id === preferredSeat) ?? active.find((seat) => seat.id === state.seatId && seat.workspaceId === workspaceId)
       ?? active.find((seat) => seat.workspaceId === workspaceId) ?? (state.seatId && !project ? active[0] : undefined)
@@ -345,7 +345,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     if (state.workspaceId === workspaceId) return
     store.setState({ workspaceId })
     selectSeat(state.seats.find((seat) => seat.workspaceId === workspaceId &&
-      state.groups.some((group) => group.id === seat.groupId && !group.archived))?.id ?? '')
+      !seat.archived && state.groups.some((group) => group.id === seat.groupId && !group.archived))?.id ?? '')
   }
 
   async function refresh(preferredWorkspace?: string, preferredSeat?: string, includeFormations = false) {
@@ -364,7 +364,7 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
         return existing && existing.lastSeq > seat.lastSeq ? existing : seat
       })
       const activeGroupIds = new Set(groups.filter((group) => !group.archived).map((group) => group.id))
-      const active = seats.filter((seat) => activeGroupIds.has(seat.groupId))
+      const active = seats.filter((seat) => !seat.archived && activeGroupIds.has(seat.groupId))
       const available = active.filter((seat) => seat.workspaceId === workspaceId)
       const selected = active.find((seat) => seat.id === preferredSeat) ?? available.find((seat) => seat.id === state.seatId)
         ?? available[0] ?? (state.seatId && !preferredWorkspace ? active[0] : undefined)
@@ -437,6 +437,10 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
 
   return {
     store, api, settings, outgoing, refresh, refreshFormations, reportError, selectWorkspace, selectSeat, setPreferences, checkPreferences, editDraft, addImages, archiveGroup, renameEntry, deleteEntry,
+    async archiveSeat(seatId: string, archived: boolean) {
+      const updated = await api.archiveSeat(seatId, archived)
+      patchTopology({ seats: upsert(store.getState().seats, updated) })
+    },
     pinLegacyPermission(seatId: string) {
       store.setState((state) => state.legacyPermissions[seatId] ? state : {
         legacyPermissions: { ...state.legacyPermissions, [seatId]: state.preferences.defaultPermissionMode },

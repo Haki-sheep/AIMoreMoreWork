@@ -55,7 +55,7 @@ export function pendingFollowUpQuestion(transcript?: Transcript) {
 }
 
 export function editableStoppedMessage(seat: WorkbenchSeatSession, transcript: Transcript | undefined, outgoing: OutgoingSeat) {
-  if (!transcript || seat.running || seat.nativeFormationSeat || seat.owner === 'relay' || outgoing.sending ||
+  if (!transcript || seat.running || seat.archived || seat.nativeFormationSeat || seat.owner === 'relay' || outgoing.sending ||
     outgoing.awaiting || outgoing.steerAwaiting || outgoing.optimistic.length || outgoing.delivery ||
     deliveryIsLocked(transcript) || pendingReceipt(transcript.receipts)) return
   let index = transcript.items.length - 1
@@ -305,7 +305,7 @@ export function createOutgoing(store: StoreApi<WorkbenchState>, api: WorkbenchAp
     const outgoing = state.outgoing[seatId]
     if (!outgoing?.queue.length) return
     const seat = state.seats.find((entry) => entry.id === seatId)
-    if (!seat || state.groups.some((group) => group.id === seat.groupId && group.archived)) return
+    if (!seat || seat.archived || state.groups.some((group) => group.id === seat.groupId && group.archived)) return
     const transcript = state.transcripts[seatId]
     const receipts = transcript?.receipts ?? []
     for (const waiting of [outgoing.awaiting, outgoing.steerAwaiting]) {
@@ -399,7 +399,7 @@ export function createOutgoing(store: StoreApi<WorkbenchState>, api: WorkbenchAp
   function resendStoppedMessage(seatId: string, itemId: string, text: string) {
     const state = store.getState()
     const seat = state.seats.find((entry) => entry.id === seatId)
-    if (!seat || state.connection !== 'online' || !state.bootstrapReady || state.bootstrapError ||
+    if (!seat || seat.archived || state.connection !== 'online' || !state.bootstrapReady || state.bootstrapError ||
       state.groups.some((group) => group.id === seat.groupId && group.archived)) return false
     const stopped = editableStoppedMessage(seat, state.transcripts[seatId], state.outgoing[seatId] ?? emptyOutgoing)
     if (stopped?.item.itemId !== itemId) return false
@@ -423,7 +423,7 @@ export function createOutgoing(store: StoreApi<WorkbenchState>, api: WorkbenchAp
     function needsHistory(current: WorkbenchState, id: string, outgoing: OutgoingSeat) {
       return id !== current.seatId && outgoing.queue.length && !outgoing.sending && !outgoing.delivery &&
         (outgoing.awaiting || outgoing.steerAwaiting || !outgoing.queue[0].failure) &&
-        current.seats.some((seat) => seat.id === id && current.groups.some((group) => group.id === seat.groupId && !group.archived))
+        current.seats.some((seat) => seat.id === id && !seat.archived && current.groups.some((group) => group.id === seat.groupId && !group.archived))
     }
     if (backgroundTimer || !Object.entries(state.outgoing).some(([id, outgoing]) => needsHistory(state, id, outgoing))) return
     backgroundTimer = setTimeout(() => {

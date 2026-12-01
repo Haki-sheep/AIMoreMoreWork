@@ -148,12 +148,24 @@ function Archived({ workbench }: { workbench: Workbench }) {
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState('')
   const search = query.trim().toLocaleLowerCase()
-  const entries = groups.filter((group) => group.archived).map((group) => {
+  const entries = groups.flatMap((group) => {
     const members = seats.filter((seat) => seat.groupId === group.id)
+    const workspace = workspaces.find((entry) => entry.id === group.workspaceId)?.name
+    if (!group.archived) return members.filter((seat) => seat.archived).map((seat) => ({
+      group, members: [seat], title: seat.title, workspace, id: seat.id, updatedAt: seat.updatedAt, individual: true,
+    }))
     const title = group.kind === 'single' && members.length === 1 ? members[0].title : group.title
-    return { group, members, title, workspace: workspaces.find((entry) => entry.id === group.workspaceId)?.name }
+    return [{ group, members, title, workspace, id: group.id, updatedAt: group.updatedAt, individual: false }]
   }).filter(({ title, members, workspace }) => [title, workspace, ...members.map((member) => member.title)].some((value) => value?.toLocaleLowerCase().includes(search)))
-    .sort((left, right) => right.group.updatedAt.localeCompare(left.group.updatedAt))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+
+  async function restoreSeat(id: string) {
+    setDeleting(true)
+    setError('')
+    try { await workbench.archiveSeat(id, false) }
+    catch (error) { setError(errorText(error)) }
+    finally { setDeleting(false) }
+  }
 
   async function remove(id: string) {
     setDeleting(true)
@@ -171,22 +183,23 @@ function Archived({ workbench }: { workbench: Workbench }) {
   return <>
     <Filter label="搜索已归档的聊天" query={query} change={setQuery} />
     <ErrorLine>{error}</ErrorLine>
-    {entries.length ? <div className="settings-card">{entries.map(({ group, members, title, workspace }) => {
+    {entries.length ? <div className="settings-card">{entries.map(({ group, members, title, workspace, id, updatedAt, individual }) => {
       const seat = members[0]
       const target = seat && targets.find((target) => target.provider === seat.provider && target.instanceId === seat.instanceId)
       const archiving = archivingGroupIds.includes(group.id)
-      return <div className="settings-archive-entry" key={group.id}>
+      return <div className="settings-archive-entry" key={id}>
         <div className="settings-row">
-          <span className="settings-archive-name">{group.kind === 'formation' ? <Network size={19} /> : <AgentMark target={target} provider={seat?.provider} />}
-            <span><strong>{title}</strong><small>{workspace || '未知工作区'} · <time dateTime={group.updatedAt} title={group.updatedAt}>{relativeTime(group.updatedAt)}</time></small></span>
+          <span className="settings-archive-name">{!individual && group.kind === 'formation' ? <Network size={19} /> : <AgentMark target={target} provider={seat?.provider} />}
+            <span><strong>{title}</strong><small>{workspace || '未知工作区'} · <time dateTime={updatedAt} title={updatedAt}>{relativeTime(updatedAt)}</time></small></span>
           </span>
           <div className="settings-actions">
-            <button className="secondary-button" type="button" disabled={archiving || deleting} aria-label={`恢复 ${title}`} onClick={() => void workbench.archiveGroup(group.id, false)}>恢复</button>
-            <button className="text-button settings-remove" type="button" disabled={archiving || deleting} aria-label={`永久删除 ${title}`}
-              onClick={() => { setError(''); setConfirm(group.id) }}><Trash2 size={14} />永久删除</button>
+            <button className="secondary-button" type="button" disabled={archiving || deleting} aria-label={`恢复 ${title}`}
+              onClick={() => individual ? void restoreSeat(id) : void workbench.archiveGroup(group.id, false)}>恢复</button>
+            {!individual && <button className="text-button settings-remove" type="button" disabled={archiving || deleting} aria-label={`永久删除 ${title}`}
+              onClick={() => { setError(''); setConfirm(group.id) }}><Trash2 size={14} />永久删除</button>}
           </div>
         </div>
-        {confirm === group.id && <div className="settings-confirm" role="group" aria-label={`确认永久删除 ${title}`}>
+        {!individual && confirm === group.id && <div className="settings-confirm" role="group" aria-label={`确认永久删除 ${title}`}>
           <span>{group.formationRunId ? '永久删除此编队、关联的原生会话及子会话' : '永久删除原生会话及其工作台记录，Codex 会一并删除关联的子会话'}「{title}」？此操作无法撤销。</span>
           <button type="button" className="secondary-button" disabled={deleting} onClick={() => setConfirm('')}>取消</button>
           <button type="button" className="danger-button" disabled={deleting} onClick={() => void remove(group.id)}>{deleting ? '删除中…' : '确认永久删除'}</button>

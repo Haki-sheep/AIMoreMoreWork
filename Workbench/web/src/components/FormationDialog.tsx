@@ -68,8 +68,8 @@ export function FormationDialog({ workbench, workspaceId, workspaces, targets, c
 
   async function enter(result: WorkbenchCreateFormationResponse) {
     const memberId = result.formation.members.find((entry) => entry.role === 'coordinator')?.id
-    const seat = result.seats.find((entry) => memberId && entry.formationMemberId === memberId)
-      ?? result.seats.find((entry) => entry.owner === 'workbench')
+    const seat = result.seats.find((entry) => !entry.archived && memberId && entry.formationMemberId === memberId)
+      ?? result.seats.find((entry) => !entry.archived && entry.owner === 'workbench')
     await workbench.refresh(result.group.workspaceId, seat?.id, true)
     close()
   }

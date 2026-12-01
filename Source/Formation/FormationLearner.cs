@@ -21,7 +21,7 @@ public sealed partial class FormationService
         if (LearnerNotification(Run, LearnerSummary)?.State == eFormationDeliveryState.Dispatching) return LearnerSummary;
         if (Run.ActivationState != eFormationDeliveryState.Delivered || Run.State == eFormationState.Paused) return null;
         var Learner = Run.MemberList.SingleOrDefault(Item => Item.Role == eFormationRole.Learner);
-        if (Learner is null) return null;
+        if (Learner is null || Workbench.WorkbenchLeaseRegistry.IsFormationSeatArchived(Run.Id, Learner.Id)) return null;
         var Preparation = LearnerNotification(Run, LearnerPrepare);
         if (Preparation is null && Run.State == eFormationState.Completed) return null;
         if (Learner.SessionId.Length == 0)

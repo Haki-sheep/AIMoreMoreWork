@@ -191,6 +191,7 @@ public sealed record WorkbenchSeatSession(
     eWorkbenchPermissionMode? PermissionMode = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ActiveTurnId = null,
     string? WorkingDirectory = null,
+    bool Archived = false,
     bool NativeFormationSeat = false)
 {
     internal bool? FormationTitleCustomized { get; init; }

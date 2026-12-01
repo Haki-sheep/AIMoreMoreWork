@@ -4,6 +4,39 @@ public sealed partial class WorkbenchGatewayServer
 {
     private readonly HashSet<string> LifecycleSeatHashList = new(StringComparer.Ordinal);
 
+    private async Task<WorkbenchSeatSession> ArchiveSeatAsync(string SeatId, bool Archived, CancellationToken Cancellation)
+    {
+        await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
+        try
+        {
+            Task Apply;
+            var Events = new List<WorkbenchEventEnvelope>();
+            lock (SeatGate)
+            lock (WorkbenchLeaseRegistry.ReservationGate)
+            {
+                var Seat = RequireSeat(SeatId);
+                var Group = RequireGroup(Seat.GroupId);
+                if (Group.Archived) throw Conflict("请先恢复该会话所在的编队或会话组");
+                if (Seat.Archived == Archived) return Seat;
+                if (Seat.NativeFormationSeat) throw Conflict("原生子代理没有独立会话");
+                if (Group.FormationRunId is { } RunId)
+                {
+                    var Run = ReadFormationRun(RunId);
+                    RequireWritableFormation(Run);
+                    if (Seat.FormationMemberId is not { } MemberId) throw Conflict("工作台席位未关联编队成员");
+                    try { FormationService.RequireWorkbenchMember(Run!, MemberId, Seat.InstanceId); }
+                    catch (InvalidOperationException Error) { throw Conflict(Error.Message); }
+                }
+                Apply = ApplySeatLifecycleAsync([Seat], Archived ? eWorkbenchSessionAction.Archive : eWorkbenchSessionAction.Restore,
+                    () => RecordSeat(RequireSeat(SeatId) with { Archived = Archived }, Events), Cancellation);
+            }
+            await Apply.ConfigureAwait(false);
+            lock (SeatGate) PublishEvents(Events);
+            return RequireSeat(SeatId);
+        }
+        finally { FormationGate.Release(); }
+    }
+
     private async Task ApplySeatLifecycleAsync(List<WorkbenchSeatSession> SeatList, eWorkbenchSessionAction Action,
         Action Commit, CancellationToken Cancellation)
     {

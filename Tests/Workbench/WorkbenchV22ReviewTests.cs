@@ -147,6 +147,7 @@ internal static partial class WorkbenchTests
         var FormationInfo = Created.GetProperty("formation");
         string runId = FormationInfo.GetProperty("runId").GetString()!;
         var SeatList = Created.GetProperty("seats").EnumerateArray().ToList();
+        string coordinatorId = SeatList.Single(Item => Item.GetProperty("owner").GetString() == "workbench").GetProperty("id").GetString()!;
         string executorId = SeatList.Single(Item => Item.GetProperty("owner").GetString() == "formation").GetProperty("id").GetString()!;
         string PathValue = $"api/v1/seats/{executorId}";
         await SendReviewJsonAsync(Http, HttpMethod.Post, PathValue + "/messages",
@@ -156,6 +157,16 @@ internal static partial class WorkbenchTests
         Check(Executor.CreateCount == 1 && Executor.LastRequest?.PermissionMode == eWorkbenchPermissionMode.Full &&
             Member.SessionId == Store.FindSeat(executorId)?.ExternalSessionId &&
             Store.FindSeat(executorId)?.PermissionMode == eWorkbenchPermissionMode.Full, "manual executor turn binds its session and saves permissions");
+
+        var Archived = await SendReviewJsonAsync(Http, HttpMethod.Patch, PathValue, new { archived = true }, HttpStatusCode.OK);
+        Check(Archived.GetProperty("archived").GetBoolean() && !Store.FindSeat(coordinatorId)!.Archived &&
+            !Store.FindGroup(Store.FindSeat(executorId)!.GroupId)!.Archived &&
+            Executor.SessionActionList.Single().Action == eWorkbenchSessionAction.Archive, "archives just the selected native session");
+        await SendReviewJsonAsync(Http, HttpMethod.Post, PathValue + "/messages",
+            new { clientRequestId = "hidden-executor", prompt = "归档后不可发送" }, HttpStatusCode.Conflict);
+        await SendReviewJsonAsync(Http, HttpMethod.Patch, PathValue, new { archived = false }, HttpStatusCode.OK);
+        Check(!Store.FindSeat(executorId)!.Archived && Executor.SessionActionList.Last().Action == eWorkbenchSessionAction.Restore,
+            "restores an individual session without changing its formation");
     }
 
     private static async Task TestV22ReviewFormationPreflightAsync(string Root, Action<bool, string> Check)

@@ -322,14 +322,26 @@ it('archives a group, selects the next seat, restores the group and confirms per
   await waitFor(() => expect(workbench.store.getState().groups).toEqual([next]))
 })
 
-it('keeps formation archive on the group and removes the action from every member row', async () => {
+it('archives and restores one formation session while retaining whole-formation archive', async () => {
   const archivedGroup = { ...group, archived: true }
-  const archiveGroup = vi.fn<WorkbenchApi['archiveGroup']>(async () => archivedGroup)
-  const workbench = openWorkbench(bootstrap, { archiveGroup, bootstrap: async () => ({ ...bootstrap, groups: [archivedGroup] }) })
+  let currentGroup = group
+  let currentSeat = { ...seat, archived: false }
+  const archiveGroup = vi.fn<WorkbenchApi['archiveGroup']>(async () => (currentGroup = archivedGroup))
+  const archiveSeat = vi.fn<WorkbenchApi['archiveSeat']>(async (_, archived) => (currentSeat = { ...currentSeat, archived }))
+  const workbench = openWorkbench(bootstrap, { archiveGroup, archiveSeat,
+    bootstrap: async () => ({ ...bootstrap, groups: [currentGroup], seats: [currentSeat, otherSeat] }) })
   render(<App workbench={workbench} />)
-  expect(sidebar().queryByRole('button', { name: '归档 First seat' })).toBeNull()
-  expect(sidebar().queryByRole('button', { name: '归档 Second seat' })).toBeNull()
   expect(sidebar().getByRole('button', { name: '重命名 First seat' })).toBeTruthy()
+  fireEvent.click(sidebar().getByRole('button', { name: '归档 First seat' }))
+  await waitFor(() => expect(sidebar().queryByRole('button', { name: 'First seat' })).toBeNull())
+  expect(sidebar().getByRole('button', { name: 'Second seat' })).toBeTruthy()
+  expect(archiveSeat).toHaveBeenCalledExactlyOnceWith(seat.id, true)
+  expect(archiveGroup).not.toHaveBeenCalled()
+  fireEvent.click(sidebar().getByRole('button', { name: '已归档的聊天' }))
+  fireEvent.click(await screen.findByRole('button', { name: '恢复 First seat' }))
+  await waitFor(() => expect(archiveSeat).toHaveBeenLastCalledWith(seat.id, false))
+  fireEvent.click(within(screen.getByRole('dialog', { name: '设置' })).getByRole('button', { name: '关闭' }))
+  await waitFor(() => expect(sidebar().getByRole('button', { name: 'First seat' })).toBeTruthy())
   fireEvent.click(sidebar().getByRole('button', { name: '归档 Review team' }))
   expect(archiveGroup).toHaveBeenCalledExactlyOnceWith(group.id, true)
   await waitFor(() => expect(sidebar().queryByRole('button', { name: 'First seat' })).toBeNull())

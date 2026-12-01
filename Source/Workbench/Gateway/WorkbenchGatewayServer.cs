@@ -446,8 +446,13 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 Result = await ReadSubagentContextAsync(SeatId, SubagentId, Cancellation).ConfigureAwait(false);
                 break;
             case ["seats", var SeatId] when Method == "PATCH":
-                var Rename = await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false);
-                Result = await RenameSeatAsync(SeatId, Required(RequiredText(Rename, "title").Trim(), "title"), Cancellation).ConfigureAwait(false);
+                var SeatPatch = await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false);
+                if (Field(SeatPatch, "archived").ValueKind != JsonValueKind.Undefined)
+                {
+                    if (Field(SeatPatch, "title").ValueKind != JsonValueKind.Undefined) throw BadRequest("请分别提交归档和重命名");
+                    Result = await ArchiveSeatAsync(SeatId, Flag(SeatPatch, "archived", false), Cancellation).ConfigureAwait(false);
+                }
+                else Result = await RenameSeatAsync(SeatId, Required(RequiredText(SeatPatch, "title").Trim(), "title"), Cancellation).ConfigureAwait(false);
                 break;
             case ["seats", var SeatId] when Method == "DELETE":
                 await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
@@ -898,7 +903,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 archived = (await ApplyFormationActionCoreAsync(RunId, archived ? "archive" : "unarchive", Cancellation).ConfigureAwait(false)).Archived;
             else if (Field(Body, "archived").ValueKind != JsonValueKind.Undefined)
             {
-                await ApplySeatLifecycleAsync(Store.ListSeats(Group.Id), archived ? eWorkbenchSessionAction.Archive : eWorkbenchSessionAction.Restore,
+                await ApplySeatLifecycleAsync(Store.ListSeats(Group.Id).Where(Seat => !Seat.Archived).ToList(), archived ? eWorkbenchSessionAction.Archive : eWorkbenchSessionAction.Restore,
                     () => Store.SaveGroup(RequireGroup(Group.Id) with { Title = Title, Archived = archived, UpdatedAt = DateTimeOffset.UtcNow }), Cancellation);
                 return RequireGroup(Group.Id);
             }
@@ -1066,7 +1071,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         if (LifecycleSeatHashList.Contains(Seat.Id)) throw Conflict("正在同步原生会话状态");
         if (RenamingSeatHashList.Contains(Seat.Id)) throw Conflict("此席位正在同步原生标题");
         if (TurnDict.ContainsKey(Seat.Id) || Seat.Running) throw Conflict("此席位已有进行中的轮次");
-        if (Group.Archived) throw Conflict("此会话组已归档");
+        if (Group.Archived || Seat.Archived) throw Conflict("此会话已归档");
         if (Group.FormationRunId is { } RunId)
         {
             if (FormationLifecycleHashList.Contains(RunId)) throw Conflict("该编队正在处理归档状态");

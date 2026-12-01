@@ -53,6 +53,8 @@ public sealed partial class FormationService
                 bool Self = Kind == eFormationAttemptKind.Execute && Target.Id == Controller.Id;
                 if (!Self && !native)
                 {
+                    if (Workbench.WorkbenchLeaseRegistry.IsFormationSeatArchived(Run.Id, Target.Id))
+                        throw new FormationWaitException("该席位会话已归档 请先在工作台恢复");
                     if (Target.SessionId.Length == 0 && Run.EventList.Any(Event => Event.Kind == "member_create:" + Target.Id) ||
                         Workbench.WorkbenchLeaseRegistry.IsHeldByWorkbench(Target.InstanceId, Target.SessionId))
                         throw new FormationWaitException("工作台正在使用该席位 请等待本轮结束");

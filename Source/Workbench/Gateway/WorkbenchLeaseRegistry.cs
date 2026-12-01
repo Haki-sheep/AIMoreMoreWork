@@ -114,6 +114,9 @@ public sealed class WorkbenchLeaseRegistry : IWorkbenchLeaseRegistry
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
 
+    internal static bool IsFormationSeatArchived(string RunId, string MemberId) =>
+        RegisteredDatabasePaths().Any(PathValue => WorkbenchSessionStore.ReadFormationSeatArchived(PathValue, RunId, MemberId));
+
     /// <summary>新建目标在桌面返回真实线程 ID 前阻止工作台抢占非既有新会话 同时保留既有会话可用</summary>
     internal static void BeginPendingSessionCreate(string InstanceId, string HolderKey, HashSet<string> PreExistingIds)
     {

@@ -138,6 +138,7 @@ export function createApi(token: string | (() => string)) {
     createGroup: (body: WorkbenchCreateGroupRequest) => request<WorkbenchCreateGroupResponse>('/groups', 'POST', body),
     renameGroup: (value: string, title: string) => request<WorkbenchThreadGroup>(group(value), 'PATCH', { title }),
     archiveGroup: (value: string, archived: boolean) => request<WorkbenchThreadGroup>(group(value), 'PATCH', { archived }),
+    archiveSeat: (value: string, archived: boolean) => request<WorkbenchSeatSession>(seat(value), 'PATCH', { archived }),
     deleteGroup: (value: string) => request<void>(group(value), 'DELETE'),
     renameSeat: (value: string, title: string) => request<WorkbenchSeatSession>(seat(value), 'PATCH', { title }),
     deleteSeat: (value: string) => request<void>(seat(value), 'DELETE'),

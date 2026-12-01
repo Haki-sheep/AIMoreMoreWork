@@ -130,6 +130,7 @@ export interface WorkbenchSeatSession {
   running: boolean;
   activeTurnId?: string | null;
   workingDirectory?: string | null;
+  archived?: boolean;
   nativeFormationSeat?: boolean;
   lastSeq: number;
   createdAt: string;

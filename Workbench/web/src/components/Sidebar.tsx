@@ -94,7 +94,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
 
   function visibleMembers(group: WorkbenchThreadGroup, projectName: string) {
     const matchesParent = matches(projectName) || matches(group.title)
-    return (membersByGroup.get(group.id) ?? []).filter((seat) => (matchesParent || matches(seat.title)) &&
+    return (membersByGroup.get(group.id) ?? []).filter((seat) => !seat.archived && (matchesParent || matches(seat.title)) &&
       (filter === 'all' || (filter === 'running' ? seat.running : seatAttention(seat))))
   }
 
@@ -133,7 +133,10 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
       <time className="row-time" dateTime={seat.updatedAt} aria-hidden="true">{relativeTime(seat.updatedAt)}</time>
       <div className="tree-actions">
         <IconButton label={`重命名 ${seat.title}`} onClick={() => setModal({ type: 'rename', entry: { kind: 'seat', id: seat.id, title: seat.title } })}><Pencil size={13} /></IconButton>
-        {group.kind === 'single' && <IconButton label={`归档 ${seat.title}`} disabled={archivingGroupIds.includes(group.id)} onClick={() => groupArchive(group, true)}><Archive size={14} /></IconButton>}
+        {!seat.nativeFormationSeat && member?.dispatchMode !== 'native' && <IconButton label={`归档 ${seat.title}`}
+          disabled={seat.running || !!pendingAction || archivingGroupIds.includes(group.id)}
+          onClick={() => group.kind === 'single' && membersByGroup.get(group.id)?.length === 1
+            ? groupArchive(group, true) : void mutate(seat.id, () => workbench.archiveSeat(seat.id, true))}><Archive size={14} /></IconButton>}
       </div>
     </div>
   }
@@ -194,7 +197,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
   const recent = filter !== 'recent' ? [] : seats.flatMap((seat) => {
     const group = groups.find((entry) => entry.id === seat.groupId && !entry.archived)
     const project = workspaces.find((entry) => entry.id === seat.workspaceId)
-    return group && project && (matches(seat.title) || matches(group.title) || matches(project.name)) ? [{ seat, group, project: project.name }] : []
+    return group && project && !seat.archived && (matches(seat.title) || matches(group.title) || matches(project.name)) ? [{ seat, group, project: project.name }] : []
   }).sort((left, right) => Date.parse(right.seat.updatedAt) - Date.parse(left.seat.updatedAt)).slice(0, recentLimit)
   return <>
     <aside id="workbench-sidebar" className="sidebar" style={paneStyle('sidebarWidth', width)} aria-label="工作区与会话" hidden={!visible}>

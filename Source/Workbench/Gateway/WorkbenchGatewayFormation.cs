@@ -306,6 +306,8 @@ public sealed partial class WorkbenchGatewayServer
             Seat = Store.ListSeats(Group.Id).Single(Item => Item.FormationMemberId == Controller.Id);
             if (Group.Archived || Controller.SessionId != Seat.ExternalSessionId || Controller.InstanceId != Seat.InstanceId)
                 throw new InvalidOperationException("工作台统筹会话绑定已变化");
+            if (Seat.Archived)
+                throw new WorkbenchSessionBusyException(Seat.InstanceId, Controller.SessionId, "archived", "统筹会话已单独归档，恢复后才能发送通知");
             Cwd = SeatWorkingDirectory(Seat);
         }
         string requestId = Guid.NewGuid().ToString("D");
