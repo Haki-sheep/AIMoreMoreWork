@@ -445,6 +445,9 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
     saveWorkspace(workspace: WorkbenchWorkspace, select = true) {
       patchTopology({ workspaces: upsert(store.getState().workspaces, workspace) }, select ? workspace.id : undefined)
     },
+    saveWorkspaces(workspaces: WorkbenchWorkspace[]) {
+      patchTopology({ workspaces: workspaces.reduce(upsert, store.getState().workspaces) })
+    },
     saveSession(group: WorkbenchThreadGroup, seat: WorkbenchSeatSession, select = true) {
       const state = store.getState()
       const patch = { groups: upsert(state.groups, group), seats: upsert(state.seats, seat) }

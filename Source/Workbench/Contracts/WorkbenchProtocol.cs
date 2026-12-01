@@ -153,7 +153,10 @@ public sealed record WorkbenchWorkspace(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     List<string>? RootPaths = null,
-    bool Pinned = false)
+    bool Pinned = false,
+    bool ImportedPathsOnly = false,
+    string? SourceInstanceId = null,
+    string? SourceProjectId = null)
 {
     [JsonIgnore]
     internal IReadOnlyList<string> Roots => RootPaths ?? [RootPath];

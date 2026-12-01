@@ -1,10 +1,50 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Folder, FolderPlus, X } from 'lucide-react'
-import type { WorkbenchWorkspace } from '../../../../Source/Workbench/Contracts/workbench.v1'
+import type { WorkbenchAgentTarget, WorkbenchWorkspace } from '../../../../Source/Workbench/Contracts/workbench.v1'
 import type { Workbench } from '../store/workbenchStore'
 import { errorText } from '../lib/api'
 import { Dialog, ErrorLine, IconButton } from './ui'
+
+export function ImportWorkspaces({ workbench, sources, close }: {
+  workbench: Workbench; sources: WorkbenchAgentTarget[]; close: () => void
+}) {
+  const [instanceId, setInstanceId] = useState(sources[0]?.instanceId ?? '')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState('')
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy || !instanceId) return
+    setBusy(true)
+    setError('')
+    try {
+      const { workspaces, skipped } = await workbench.api.importWorkspacePaths(instanceId)
+      workbench.saveWorkspaces(workspaces)
+      setResult(`已同步 ${workspaces.length} 个项目，跳过 ${skipped} 个`)
+    } catch (failure) { setError(errorText(failure)) }
+    finally { setBusy(false) }
+  }
+
+  return <Dialog title="同步工作区" close={busy ? undefined : close}>
+    <form className="dialog-form" onSubmit={(event) => void submit(event)}>
+      {result ? <p role="status">{result}</p> : <fieldset disabled={busy}>
+        <label>来源 Codex 实例<select value={instanceId} onChange={(event) => setInstanceId(event.target.value)}>
+          {sources.map((source) => <option key={source.instanceId} value={source.instanceId}>{source.displayName}</option>)}
+        </select></label>
+        <p className="muted">同步项目名称和源文件夹，自动跳过已登记的主要路径</p>
+      </fieldset>}
+      <ErrorLine>{error}</ErrorLine>
+      <div className="dialog-footer">
+        {result ? <button type="button" className="primary-button" onClick={close}>完成</button> : <>
+          <button type="button" className="secondary-button" disabled={busy} onClick={close}>取消</button>
+          <button className="primary-button" disabled={busy || !instanceId}>{busy ? '正在同步…' : '同步'}</button>
+        </>}
+      </div>
+    </form>
+  </Dialog>
+}
 
 function pathKey(path: string) {
   return path.replaceAll('/', '\\').replace(/\\+$/, '').toUpperCase()

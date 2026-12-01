@@ -13,6 +13,22 @@ internal sealed class ConversationSidebar
     public JsonObject Result { get; }
 
     #region Projects
+    internal static List<SidebarProject> ReadLocalProjects(InstanceProfile Instance)
+    {
+        string StatePath = Path.Combine(Instance.HomePath, ".codex-global-state.json");
+        var State = File.Exists(StatePath)
+            ? JsonNode.Parse(File.ReadAllText(StatePath))?.AsObject() ?? throw new InvalidDataException("实例侧栏状态为空 " + Instance.Name)
+            : new JsonObject();
+        if (State["local-projects"] is JsonObject Legacy && Legacy.Count > 0)
+            return ReadLegacyProjects(State, Instance.HomePath, Legacy);
+        string DatabasePath = Path.Combine(Instance.HomePath, "state_5.sqlite");
+        if (!File.Exists(DatabasePath)) return [];
+        using var Database = ConversationDatabase.Open(DatabasePath, true);
+        if (ConversationDatabase.Scalar(Database, "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('projects','project_roots')") is not 2L)
+            return [];
+        return ReadProjects(Database, "main", State, Instance.HomePath);
+    }
+
     public ConversationSidebar(SqliteConnection Database, JsonObject Source, JsonObject Target, ConversationImportPlan Plan)
     {
         Result = (JsonObject)Target.DeepClone();
@@ -40,28 +56,30 @@ internal sealed class ConversationSidebar
 
     private static List<SidebarProject> ReadProjects(SqliteConnection Database, string Schema, JsonObject State, string Home)
     {
+        if (State["local-projects"] is JsonObject Legacy && Legacy.Count > 0)
+            return ReadLegacyProjects(State, Home, Legacy);
+        var ProjectList = new List<SidebarProject>();
+        foreach (var Row in ConversationDatabase.Rows(Database, $"SELECT * FROM {Schema}.projects ORDER BY position,id"))
+        {
+            string Id = (string)Row["id"]!;
+            var RootList = ConversationDatabase.Rows(Database, $"SELECT path FROM {Schema}.project_roots WHERE project_id=" + Literal(Id) + " ORDER BY position").Select(Item => (string)Item["path"]!).ToList();
+            var LegacyData = new JsonObject { ["id"] = Id, ["name"] = (string)Row["name"]!, ["rootPaths"] = new JsonArray(RootList.Select(Item => (JsonNode?)JsonValue.Create(Item)).ToArray()), ["createdAt"] = Convert.ToInt64(Row["created_at_ms"]), ["updatedAt"] = Convert.ToInt64(Row["updated_at_ms"]) };
+            ProjectList.Add(new(Id, Id, (string)Row["name"]!, RootList, LegacyData));
+        }
+        return ProjectList;
+    }
+
+    private static List<SidebarProject> ReadLegacyProjects(JsonObject State, string Home, JsonObject Legacy)
+    {
         var ProjectList = new List<SidebarProject>();
         var Mapping = LocalHostObject(State, "app-server-project-id-by-legacy-project-id-by-host", Home);
-        if (State["local-projects"] is JsonObject Legacy && Legacy.Count > 0)
+        var OrderList = (State["project-order"] as JsonArray)?.Select(Item => Item!.GetValue<string>()).ToList() ?? new();
+        foreach (var Pair in Legacy.OrderBy(Item => { int Index = OrderList.IndexOf(Item.Key); return Index < 0 ? int.MaxValue : Index; }))
         {
-            var OrderList = (State["project-order"] as JsonArray)?.Select(Item => Item!.GetValue<string>()).ToList() ?? new();
-            foreach (var Pair in Legacy.OrderBy(Item => { int Index = OrderList.IndexOf(Item.Key); return Index < 0 ? int.MaxValue : Index; }))
-            {
-                var Value = Pair.Value?.AsObject() ?? throw new InvalidDataException("项目数据为空 " + Pair.Key);
-                string Id = Mapping?[Pair.Key]?.GetValue<string>() ?? Pair.Key;
-                var RootList = Value["rootPaths"]?.AsArray().Select(Item => Item!.GetValue<string>()).ToList() ?? throw new InvalidDataException("项目缺少目录 " + Pair.Key);
-                ProjectList.Add(new(Id, Pair.Key, Value["name"]!.GetValue<string>(), RootList, (JsonObject)Value.DeepClone()));
-            }
-        }
-        else
-        {
-            foreach (var Row in ConversationDatabase.Rows(Database, $"SELECT * FROM {Schema}.projects ORDER BY position,id"))
-            {
-                string Id = (string)Row["id"]!;
-                var RootList = ConversationDatabase.Rows(Database, $"SELECT path FROM {Schema}.project_roots WHERE project_id=" + Literal(Id) + " ORDER BY position").Select(Item => (string)Item["path"]!).ToList();
-                var LegacyData = new JsonObject { ["id"] = Id, ["name"] = (string)Row["name"]!, ["rootPaths"] = new JsonArray(RootList.Select(Item => (JsonNode?)JsonValue.Create(Item)).ToArray()), ["createdAt"] = Convert.ToInt64(Row["created_at_ms"]), ["updatedAt"] = Convert.ToInt64(Row["updated_at_ms"]) };
-                ProjectList.Add(new(Id, Id, (string)Row["name"]!, RootList, LegacyData));
-            }
+            var Value = Pair.Value?.AsObject() ?? throw new InvalidDataException("项目数据为空 " + Pair.Key);
+            string Id = Mapping?[Pair.Key]?.GetValue<string>() ?? Pair.Key;
+            var RootList = Value["rootPaths"]?.AsArray().Select(Item => Item!.GetValue<string>()).ToList() ?? throw new InvalidDataException("项目缺少目录 " + Pair.Key);
+            ProjectList.Add(new(Id, Pair.Key, Value["name"]!.GetValue<string>(), RootList, (JsonObject)Value.DeepClone()));
         }
         return ProjectList;
     }

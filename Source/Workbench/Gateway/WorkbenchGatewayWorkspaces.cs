@@ -4,6 +4,55 @@ namespace CodexInstanceManager.Workbench;
 
 public sealed partial class WorkbenchGatewayServer
 {
+    private async Task<object> ImportWorkspacePathsAsync(JsonElement Body, CancellationToken Cancellation)
+    {
+        string InstanceId = RequiredText(Body, "instanceId");
+        var Profile = LoadSettings().InstanceList.Find(Item => Item.Id == InstanceId) ?? throw NotFound("Codex 实例不存在");
+        var Projects = ConversationSidebar.ReadLocalProjects(Profile);
+        var Registered = Store.ListWorkspaces();
+        var CandidateList = new List<WorkbenchWorkspace>();
+        var ImportedAt = DateTimeOffset.UtcNow;
+        int skipped = 0;
+        foreach (var Project in Projects)
+        {
+            Cancellation.ThrowIfCancellationRequested();
+            var RootList = Project.RootList.Select(WorkspacePath).DistinctBy(AgentCatalog.NormalizePath, StringComparer.Ordinal).ToList();
+            if (RootList.Count == 0 || Registered.Any(Item => MatchesImportedProject(Item, RootList[0], InstanceId, Project.Id)))
+            {
+                skipped++;
+                continue;
+            }
+            string Name = Required(Project.Name.Trim(), "项目名称");
+            var Candidate = new WorkbenchWorkspace(NewId(), Name, RootList[0], false, null, ImportedAt, ImportedAt, RootList,
+                ImportedPathsOnly: true, SourceInstanceId: InstanceId, SourceProjectId: Project.Id);
+            CandidateList.Add(await ProbeWorkspaceGitAsync(Candidate, Cancellation).ConfigureAwait(false));
+            Registered.Add(Candidate);
+        }
+        var CreatedList = new List<WorkbenchWorkspace>();
+        lock (SeatGate)
+        {
+            Atomic(() =>
+            {
+                var CurrentList = Store.ListWorkspaces();
+                foreach (var Candidate in CandidateList)
+                {
+                    if (CurrentList.Any(Item => MatchesImportedProject(Item, Candidate.RootPath, InstanceId, Candidate.SourceProjectId!)))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    CreatedList.Add(Store.SaveWorkspace(Candidate));
+                    CurrentList.Add(Candidate);
+                }
+                return true;
+            });
+        }
+        return new { workspaces = CreatedList, skipped };
+    }
+
+    private static bool MatchesImportedProject(WorkbenchWorkspace Workspace, string Primary, string InstanceId, string ProjectId) =>
+        SameWorkspacePath(Workspace.RootPath, Primary) || Workspace.SourceInstanceId == InstanceId && Workspace.SourceProjectId == ProjectId;
+
     private async Task<WorkbenchWorkspace> UpdateWorkspaceAsync(string WorkspaceId, JsonElement Body, CancellationToken Cancellation)
     {
         var Previous = RequireWorkspace(WorkspaceId);

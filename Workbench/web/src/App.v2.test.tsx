@@ -2030,6 +2030,25 @@ it('lists recent sessions newest first with their project when the recent filter
   expect(sidebar().queryByText(group.title)).toBeNull()
 })
 
+it('imports the selected Codex sidebar as projects without creating chats', async () => {
+  const other = { ...target, key: 'codex:secondary', instanceId: 'secondary', displayName: 'Other Codex' }
+  const imported = { ...workspace, id: 'imported', name: 'Imported project', rootPath: 'D:\\One', rootPaths: ['D:\\One', 'D:\\Two'] }
+  const importWorkspacePaths = vi.fn(async () => ({ workspaces: [imported], skipped: 2 }))
+  const createGroup = vi.fn()
+  const workbench = openWorkbench({ ...bootstrap, targets: [target, other] }, { importWorkspacePaths, createGroup })
+  render(<App workbench={workbench} />)
+  fireEvent.click(sidebar().getByRole('button', { name: '同步工作区' }))
+  const dialog = within(screen.getByRole('dialog', { name: '同步工作区' }))
+  fireEvent.change(dialog.getByRole('combobox', { name: '来源 Codex 实例' }), { target: { value: other.instanceId } })
+  fireEvent.click(dialog.getByRole('button', { name: '同步' }))
+  expect(await dialog.findByText('已同步 1 个项目，跳过 2 个')).toBeTruthy()
+  expect(importWorkspacePaths).toHaveBeenCalledWith(other.instanceId)
+  expect(createGroup).not.toHaveBeenCalled()
+  fireEvent.click(dialog.getByRole('button', { name: '完成' }))
+  expect(sidebar().getByText(imported.name)).toBeTruthy()
+  expect(workbench.store.getState().seatId).toBe(seat.id)
+})
+
 it('edits project folders and exposes pin, archive, and remove through the project menu', async () => {
   const secondPath = 'D:\\Shared'
   const thirdPath = 'D:\\More'

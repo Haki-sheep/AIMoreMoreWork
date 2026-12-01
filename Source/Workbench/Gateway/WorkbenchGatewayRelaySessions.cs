@@ -56,16 +56,17 @@ public sealed partial class WorkbenchGatewayServer
                     var Binding = (eProvider, Channel.WorkerInstance.Id, (string?)Channel.WorkerThreadId);
                     if (BindingHashList.Contains(Binding) || Store is WorkbenchSessionStore Db &&
                         Db.NativeSessionDeleted(eProvider, Channel.WorkerInstance.Id, Channel.WorkerThreadId)) continue;
+                    bool CanImport(WorkbenchWorkspace Item) => !Item.ImportedPathsOnly || TaskItem.CreatedAt >= Item.CreatedAt;
                     var Workspace = Channel.WorkingDirectory.Length == 0 ? null : WorkspaceList.Find(Item =>
-                        SameWorkspacePath(Item.RootPath, Channel.WorkingDirectory)) ?? WorkspaceList.Find(Item =>
-                        Item.Roots.Any(Root => SameWorkspacePath(Root, Channel.WorkingDirectory)));
+                        CanImport(Item) && SameWorkspacePath(Item.RootPath, Channel.WorkingDirectory)) ?? WorkspaceList.Find(Item =>
+                        CanImport(Item) && Item.Roots.Any(Root => SameWorkspacePath(Root, Channel.WorkingDirectory)));
                     string? Cwd = EmptyAsNull(Channel.WorkingDirectory);
                     if (Channel.WorkingDirectory.Length == 0 && Channel.MainThreadId.Length != 0)
                     {
                         var Parent = SeatList.Find(Seat => Seat.InstanceId == Channel.MainInstance.Id && Seat.ExternalSessionId == Channel.MainThreadId);
                         if (Parent is not null)
                         {
-                            Workspace = WorkspaceList.Find(Item => Item.Id == Parent.WorkspaceId);
+                            Workspace = WorkspaceList.Find(Item => Item.Id == Parent.WorkspaceId && CanImport(Item));
                             Cwd = Parent.WorkingDirectory;
                         }
                     }

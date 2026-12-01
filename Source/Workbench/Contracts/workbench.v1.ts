@@ -83,6 +83,9 @@ export interface WorkbenchWorkspace {
   rootPath: string;
   rootPaths?: string[] | null;
   pinned?: boolean;
+  importedPathsOnly?: boolean;
+  sourceInstanceId?: string | null;
+  sourceProjectId?: string | null;
   isGitRepository: boolean;
   defaultBranch?: string | null;
   createdAt: string;
@@ -93,6 +96,11 @@ export interface WorkbenchWorkspaceUpdate {
   name?: string;
   rootPaths?: string[];
   pinned?: boolean;
+}
+
+export interface WorkbenchWorkspaceImportResult {
+  workspaces: WorkbenchWorkspace[];
+  skipped: number;
 }
 
 export interface WorkbenchThreadGroup {

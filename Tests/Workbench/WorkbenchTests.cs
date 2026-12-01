@@ -52,6 +52,7 @@ internal static partial class WorkbenchTests
             await TestTerminalServiceAsync(Root, Check);
             Console.WriteLine("[wb] TestGatewayEndToEnd (B2/M2/M5/M8/M9/N1)...");
             await TestGatewayEndToEndAsync(Root, Check);
+            await TestWorkspacePathsAsync(Root, Check);
             Console.WriteLine("[wb] TestM2DshCancelObservation (M2)...");
             await TestM2DshCancelObservationAsync(Root, Check);
             Console.WriteLine("[wb] TestV2Gateway...");

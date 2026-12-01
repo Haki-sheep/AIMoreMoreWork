@@ -3,7 +3,7 @@ import type { FormEvent, MouseEvent, ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import {
-  Archive, ChevronDown, Folder, FolderOpen, FolderPlus, MessagesSquare,
+  Archive, ChevronDown, Folder, FolderInput, FolderOpen, FolderPlus, MessagesSquare,
   Moon, Network, PanelLeftClose, Pause, Pencil, Pin, Play, Plus, Radio, RefreshCw, Search, Settings, Sparkles, Sun, Trash2,
 } from 'lucide-react'
 import type {
@@ -17,7 +17,7 @@ import { shortcutTitle } from '../lib/shortcuts'
 import { AgentStatusRow, agentStatusLabels } from './AgentStatusRow'
 import { AppUpdate } from './AppUpdate'
 import { WorkspaceActions } from './WorkspaceActions'
-import { EditWorkspace } from './WorkspaceDialogs'
+import { EditWorkspace, ImportWorkspaces } from './WorkspaceDialogs'
 import { FormationDialog } from './FormationDialog'
 import { formationRoles } from './FormationSeats'
 import { AgentMark, BrandMark, Dialog, ErrorLine, IconButton, seatTarget } from './ui'
@@ -30,7 +30,7 @@ type Filter = keyof typeof filters
 
 type EditTarget = { kind: 'workspace' | 'group' | 'seat'; id: string; title: string }
 type Modal = { type: 'workspace' } | { type: 'session'; workspaceId?: string } | { type: 'formation' }
-  | { type: 'workspace-edit' | 'workspace-archive'; workspaceId: string }
+  | { type: 'workspace-import' } | { type: 'workspace-edit' | 'workspace-archive'; workspaceId: string }
   | { type: 'rename' | 'delete'; entry: EditTarget }
 
 export function Sidebar({ workbench, visible, width, hide, modal, setModal, theme, toggleTheme, openSettings, addWorkspace, pickingFolder, shortcuts }: {
@@ -56,6 +56,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
     ? workspaces.find((entry) => entry.id === modal.workspaceId) : workspace
   const editedWorkspace = modal?.type === 'workspace-edit' || modal?.type === 'workspace-archive'
     ? workspaces.find((entry) => entry.id === modal.workspaceId) : undefined
+  const sources = targets.filter((entry) => entry.provider === 'codex')
   const close = () => setModal(null)
   const readyCount = targets.filter((entry) => entry.availability === 'ready').length
   const search = query.trim().toLocaleLowerCase()
@@ -217,7 +218,10 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
 
       <section className="session-section" aria-label="会话树">
         <div className="section-heading"><span>{filter === 'recent' ? '最近会话' : '项目'}</span>
-          <IconButton className="project-add" label="添加工作区" disabled={!bootstrapReady || pickingFolder} onClick={addWorkspace}><FolderPlus size={15} /></IconButton>
+          <div className="workspace-toolbar">
+            {filter !== 'recent' && <IconButton label="同步工作区" disabled={!bootstrapReady || !sources.length} onClick={() => setModal({ type: 'workspace-import' })}><FolderInput size={15} /></IconButton>}
+            <IconButton className="project-add" label="添加工作区" disabled={!bootstrapReady || pickingFolder} onClick={addWorkspace}><FolderPlus size={15} /></IconButton>
+          </div>
         </div>
         <div className="session-scroll">
           {filter === 'recent' ? <div className="recent-list" aria-label="最近会话">
@@ -269,6 +273,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
     {modal?.type === 'workspace' && <WorkspaceDialog workbench={workbench} close={close} />}
     {modal?.type === 'session' && sessionWorkspace && <NewSession workbench={workbench} workspace={sessionWorkspace} targets={targets} close={close} />}
     {modal?.type === 'formation' && <FormationDialog workbench={workbench} workspaceId={workspaceId} workspaces={workspaces} targets={targets} close={close} />}
+    {modal?.type === 'workspace-import' && <ImportWorkspaces workbench={workbench} sources={sources} close={close} />}
     {modal?.type === 'workspace-edit' && editedWorkspace && <EditWorkspace workbench={workbench} project={editedWorkspace} close={close}
       remove={() => setModal({ type: 'delete', entry: { kind: 'workspace', id: editedWorkspace.id, title: editedWorkspace.name } })} />}
     {modal?.type === 'workspace-archive' && editedWorkspace && <MutationDialog title="归档项目聊天" close={close} submitLabel="归档" action={async () => {

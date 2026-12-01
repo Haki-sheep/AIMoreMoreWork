@@ -393,6 +393,9 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             case ["workspaces", "pick-folder"] when Method == "POST":
                 Result = await PickFolderAsync(Cancellation).ConfigureAwait(false);
                 break;
+            case ["workspaces", "import"] when Method == "POST":
+                Result = await ImportWorkspacePathsAsync(await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false), Cancellation).ConfigureAwait(false);
+                break;
             case ["workspaces", var WorkspaceId] when Method == "PATCH":
                 var WorkspacePatch = await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false);
                 await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
