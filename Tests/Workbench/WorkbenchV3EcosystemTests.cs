@@ -85,8 +85,8 @@ internal static partial class WorkbenchTests
 
         var Document = await GetJsonAsync(Http, "api/v1/settings/ecosystem");
         var AgentList = Document.GetProperty("agents").EnumerateArray().ToList();
-        Check(AgentList.Count == 7 && AgentList.Select(Item => Item.GetProperty("provider").GetString()).Distinct().Count() == 5,
-            "V3 ecosystem lists five providers with every configured Codex instance");
+        Check(AgentList.Count == 9 && AgentList.Select(Item => Item.GetProperty("provider").GetString()).Distinct().Count() == 7,
+            "V3 ecosystem lists seven providers with every configured Codex instance");
         var Primary = AgentList.Single(Item => Item.GetProperty("id").GetString() == "primary");
         var AgentSection = await GetJsonAsync(Http, "api/v1/settings/ecosystem/agents");
         Check(AgentSection.GetArrayLength() == AgentList.Count, "Agent settings section returns the same agent inventory as the aggregate route");

@@ -14,8 +14,15 @@ internal static class DesktopAppLauncher
         });
     }
 
-    internal static string FindExecutable(string AppName, string ExecutableName, string InstallDirectory, Func<string, bool> IsDesktopExecutable)
+    internal static string FindExecutable(string AppName, string ExecutableName, string InstallDirectory, Func<string, bool> IsDesktopExecutable) =>
+        TryFindExecutable(AppName, ExecutableName, InstallDirectory, IsDesktopExecutable, out string? executable)
+            ? executable!
+            : throw new FileNotFoundException("未找到已安装的 " + AppName + " 桌面程序 " + ExecutableName);
+
+    internal static bool TryFindExecutable(string AppName, string ExecutableName, string InstallDirectory, Func<string, bool> IsDesktopExecutable,
+        out string? Executable)
     {
+        Executable = null;
         bool IsMatch(string Value) => Path.IsPathFullyQualified(Value)
             && Path.GetFileName(Value).Equals(ExecutableName, StringComparison.OrdinalIgnoreCase)
             && File.Exists(Value) && IsDesktopExecutable(Value);
@@ -30,7 +37,7 @@ internal static class DesktopAppLauncher
         {
             if (root.Length == 0) continue;
             string PathValue = Path.Combine(root, InstallDirectory, ExecutableName);
-            if (IsMatch(PathValue)) return PathValue;
+            if (IsMatch(PathValue)) { Executable = PathValue; return true; }
         }
 
         foreach (var eFolder in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
@@ -40,10 +47,10 @@ internal static class DesktopAppLauncher
             foreach (string ShortcutPath in Directory.EnumerateFiles(Root, AppName + ".lnk", SearchOption.AllDirectories))
             {
                 string Target = ShortcutTarget(ShortcutPath);
-                if (IsMatch(Target)) return Target;
+                if (IsMatch(Target)) { Executable = Target; return true; }
             }
         }
-        throw new FileNotFoundException("未找到已安装的 " + AppName + " 桌面程序 " + ExecutableName);
+        return false;
     }
 
     private static string ShortcutTarget(string ShortcutPath)

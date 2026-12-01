@@ -20,9 +20,10 @@ public sealed partial class RelayCoordinator : IDisposable
     public AntigravityRelayRunner? Antigravity { get; }
     public ClaudeRelayRunner? Claude { get; }
     internal IRelayCallerDesktop CallerDesktop { get; }
+    internal LocalAgentRelay? LocalAgents { get; }
 
     #region Lifecycle
-    public RelayCoordinator(RelayStore Store, IRelayBridge Bridge, CursorRelayRunner? Cursor = null, DshRelayRunner? Dsh = null, ClaudeRelayRunner? Claude = null, AntigravityRelayRunner? Antigravity = null, IRelayCallerDesktop? CallerDesktop = null)
+    public RelayCoordinator(RelayStore Store, IRelayBridge Bridge, CursorRelayRunner? Cursor = null, DshRelayRunner? Dsh = null, ClaudeRelayRunner? Claude = null, AntigravityRelayRunner? Antigravity = null, IRelayCallerDesktop? CallerDesktop = null, bool EnableLocalAgents = false)
     {
         this.Store = Store;
         this.Bridge = Bridge;
@@ -31,6 +32,7 @@ public sealed partial class RelayCoordinator : IDisposable
         this.Antigravity = Antigravity;
         this.CallerDesktop = CallerDesktop ?? new RelayCallerDesktop();
         this.Claude = Claude;
+        LocalAgents = EnableLocalAgents ? new() : null;
         if (Bridge is IRelayProcessEvents Events) Events.InstanceExited += OnInstanceExited;
         Workbench.WorkbenchLeaseRegistry.RegisterRelayStore(Store);
         Workbench.WorkbenchLeaseRegistry.LeaseReleased += OnWorkbenchLeaseReleased;
@@ -48,6 +50,8 @@ public sealed partial class RelayCoordinator : IDisposable
                 if (Claude?.HasPendingReport(Item) == true) Change(Item, eRelayState.DispatchUncertain, "管理器重启 等待 Claude Code 本地回报补录");
                 else Change(Item, eRelayState.Interrupted, "管理器重启 Claude Code 原进程已停止 可核对原会话后续跑");
             }
+            else if (Item.State == eRelayState.Running && LocalAgentRelay.IsWorker(Item.Channel.WorkerInstance.Id))
+                Change(Item, eRelayState.Interrupted, "管理器重启 原生轮次结果待核对");
             else if (Item.State == eRelayState.Running) { ArmDeadline(Item); _ = WatchWorkerAsync(Item); }
             else if (Item.State == eRelayState.Recovering) Change(Item, eRelayState.Interrupted, "管理器在恢复准备期间退出 尚未投递续跑消息 可使用 resume 继续");
             else Change(Item, Item.State == eRelayState.Sending ? eRelayState.DispatchUncertain : eRelayState.ReturnUncertain, "管理器在投递期间退出 请核对目标会话后处理");
@@ -80,6 +84,7 @@ public sealed partial class RelayCoordinator : IDisposable
         Cursor?.Dispose();
         Dsh?.Dispose();
         Claude?.Dispose();
+        LocalAgents?.Dispose();
         if (Bridge is IRelayProcessEvents Events) Events.InstanceExited -= OnInstanceExited;
         Workbench.WorkbenchLeaseRegistry.LeaseReleased -= OnWorkbenchLeaseReleased;
         Workbench.WorkbenchLeaseRegistry.UnregisterRelayStore(Store);
@@ -92,7 +97,7 @@ public sealed partial class RelayCoordinator : IDisposable
     #endregion
 
     #region Commands
-    public async Task<RelayTask> DispatchAsync(string InstanceId, string ThreadId, string RequestKey, string Title, string Instructions, string Acceptance, RelayChannel? Route = null, int SessionMax = 1, int SubagentMax = RelayLimits.DefaultSubagentMax, Func<RelayTask, Task<RelayThread>>? CreateAsync = null, int CrossAgentMax = 1, RelayAgentLimits? WorkerLimits = null, RelayTreeBudget? TreeBudget = null, RelayWorkspace? Workspace = null, DshConnection? ResolvedDsh = null, string? ReviewMode = null)
+    public async Task<RelayTask> DispatchAsync(string InstanceId, string ThreadId, string RequestKey, string Title, string Instructions, string Acceptance, RelayChannel? Route = null, int SessionMax = 1, int SubagentMax = RelayLimits.DefaultSubagentMax, Func<RelayTask, Task<RelayThread>>? CreateAsync = null, int CrossAgentMax = 1, RelayAgentLimits? WorkerLimits = null, RelayTreeBudget? TreeBudget = null, RelayWorkspace? Workspace = null, DshConnection? ResolvedDsh = null, string? ReviewMode = null, ManagerSettings? LocalAgentSettings = null)
     {
         await Gate.WaitAsync(Lifetime.Token);
         try
@@ -117,7 +122,7 @@ public sealed partial class RelayCoordinator : IDisposable
                     Existing.Channel.WorkerInstance.Id != Current.WorkerInstance.Id || Existing.Channel.ProjectId != Current.ProjectId ||
                     Existing.Channel.CreateTitle != Current.CreateTitle || Existing.Channel.TimeoutMinutes != Current.TimeoutMinutes ||
                     Existing.Channel.WorkingDirectory != Current.WorkingDirectory || Existing.Channel.WorkerModel != Current.WorkerModel || Existing.Channel.WorkerThinking != Current.WorkerThinking || Existing.Channel.CursorCliPath != Current.CursorCliPath ||
-                    Existing.Channel.DshServerUrl != Current.DshServerUrl || Existing.Channel.FormationRunId != Current.FormationRunId ||
+                    Existing.Channel.DshServerUrl != Current.DshServerUrl || Existing.Channel.LocalAgentServer != Current.LocalAgentServer || Existing.Channel.FormationRunId != Current.FormationRunId ||
                     Current.CreateTitle.Length == 0 && Existing.Channel.WorkerThreadId != Current.WorkerThreadId ||
                     Existing.SessionMax != SessionMax || Existing.SubagentMax != SubagentMax || Existing.CrossAgentMax != CrossAgentMax ||
                     JsonSerializer.Serialize(Existing.WorkerLimits) != JsonSerializer.Serialize(WorkerLimits) ||
@@ -150,7 +155,7 @@ public sealed partial class RelayCoordinator : IDisposable
             bool promptDispatched = false;
             try
             {
-                if (Bridge is DesktopRelayBridge && Current.CallbackCliPath.Length == 0 && Current.WorkerInstance.Id != AntigravityRelayRunner.InstanceId && Current.WorkerInstance.Id is not (DshRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId)) RelayToolInstaller.RequireInstalled(Current.WorkerInstance);
+                if (!LocalAgentRelay.IsWorker(Current.WorkerInstance.Id) && Bridge is DesktopRelayBridge && Current.CallbackCliPath.Length == 0 && Current.WorkerInstance.Id != AntigravityRelayRunner.InstanceId && Current.WorkerInstance.Id is not (DshRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId)) RelayToolInstaller.RequireInstalled(Current.WorkerInstance);
                 if (Current.WorkerInstance.Id == AntigravityRelayRunner.InstanceId)
                 {
                     if (Antigravity is null) throw new InvalidOperationException("当前管理器未启用 Antigravity 执行端");
@@ -168,6 +173,9 @@ public sealed partial class RelayCoordinator : IDisposable
                 {
                     (Claude ?? throw new InvalidOperationException("当前管理器未启用 Claude Code 执行端")).Prepare(Item, () => BindNewWorkerSession(Item));
                 }
+                else if (LocalAgentRelay.IsWorker(Current.WorkerInstance.Id))
+                    await (LocalAgents ?? throw new InvalidOperationException("当前管理器未启用该执行端"))
+                        .PrepareAsync(Item, LocalAgentSettings ?? new(), () => BindNewWorkerSession(Item), Lifetime.Token);
                 else if (CreateAsync is not null)
                 {
                     string CreateGateHolder = "relay-create:" + Item.Id;
@@ -200,6 +208,7 @@ public sealed partial class RelayCoordinator : IDisposable
                     DshRelayRunner.InstanceId => "DSH 会话已准备 等待桌面请求确认",
                     CursorRelayRunner.InstanceId => "Cursor 会话已准备 等待 CLI 执行开始事件",
                     ClaudeRelayRunner.InstanceId => "Claude Code 会话已准备 等待 CLI 执行开始事件",
+                    _ when LocalAgentRelay.IsWorker(Current.WorkerInstance.Id) => "原生会话已准备，等待执行端回报",
                     _ => "桌面已接收派发 等待执行会话主动回调"
                 }, NativeSessionConfirmed: Current.WorkerInstance.Id != ClaudeRelayRunner.InstanceId);
                 ArmDeadline(Item);
@@ -207,6 +216,7 @@ public sealed partial class RelayCoordinator : IDisposable
                 else if (Current.WorkerInstance.Id == DshRelayRunner.InstanceId) LaunchDsh(Item, Resolved: ResolvedDsh);
                 else if (Current.WorkerInstance.Id == AntigravityRelayRunner.InstanceId) LaunchAntigravity(Item);
                 else if (Current.WorkerInstance.Id == ClaudeRelayRunner.InstanceId) LaunchClaude(Item, Current.WorkerThreadId.Length != 0);
+                else if (LocalAgentRelay.IsWorker(Current.WorkerInstance.Id)) LaunchLocalAgent(Item);
                 else _ = WatchWorkerAsync(Item);
             }
             catch (Workbench.WorkbenchSessionBusyException Error) when (!promptDispatched)
@@ -673,10 +683,16 @@ public sealed partial class RelayCoordinator : IDisposable
         Dsh?.Stop(TaskId);
         Antigravity?.Stop(TaskId);
         Claude?.Stop(TaskId);
+        StopLocalAgent(TaskId);
     }
 
     private async Task WatchWorkerAsync(RelayTask Item)
     {
+        if (Item.Channel.WorkerInstance.Id == Workbench.OpenCodeWorkbenchProvider.Instance)
+        {
+            LaunchLocalAgent(Item, ObserveOnly: true);
+            return;
+        }
         if (Item.Channel.WorkerInstance.Id == DshRelayRunner.InstanceId) { LaunchDsh(Item, true); return; }
         if (Item.Channel.WorkerInstance.Id == AntigravityRelayRunner.InstanceId) { LaunchAntigravity(Item, true); return; }
         if (Bridge is not IRelayProcessEvents Events) return;

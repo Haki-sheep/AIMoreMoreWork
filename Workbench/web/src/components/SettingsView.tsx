@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import { Archive, Bot, Cable, FileText, FolderOpen, Keyboard, Network, RotateCcw, Search, Settings2, Sparkles, Trash2 } from 'lucide-react'
-import type { WorkbenchPreferences, WorkbenchEcosystemSection, WorkbenchEcosystemResponse as EcosystemResponse, WorkbenchSkillSyncRequest as SkillSyncRequest, WorkbenchSkillSyncResult as SkillSyncResult } from '../types/workbench'
+import type { WorkbenchPreferences, WorkbenchEcosystemSection, WorkbenchEcosystemResponse as EcosystemResponse, WorkbenchSkillSyncRequest as SkillSyncRequest, WorkbenchSkillSyncResult as SkillSyncResult, WorkbenchOpenCodeConnectionStatus, WorkbenchDevinConnectionStatus } from '../types/workbench'
 import { errorText } from '../lib/api'
 import { recommendedMonoFonts, recommendedSansFonts } from '../lib/font'
 import { transitionTheme } from '../lib/theme'
@@ -196,7 +196,199 @@ function Archived({ workbench }: { workbench: Workbench }) {
   </>
 }
 
-function Agents({ workbench, agents }: { workbench: Workbench; agents: EcosystemResponse['agents'] }) {
+function OpenCodeConnectionCard({ workbench, reload }: { workbench: Workbench; reload: () => void }) {
+  const [status, setStatus] = useState<WorkbenchOpenCodeConnectionStatus>()
+  const [loading, setLoading] = useState(true)
+  const [connecting, setConnecting] = useState(false)
+  const [server, setServer] = useState('')
+  const [pairingLink, setPairingLink] = useState('')
+  const [error, setError] = useState('')
+
+  async function load() {
+    setLoading(true)
+    setError('')
+    try {
+      setStatus(await workbench.api.openCodeConnection())
+    } catch (error) {
+      setError(errorText(error))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { void load() }, [workbench])
+
+  async function connect(manual = false) {
+    setConnecting(true)
+    setError('')
+    try {
+      const body = manual ? {
+        server: server.trim() || undefined,
+        pairingLink: pairingLink.trim() || undefined,
+      } : {}
+      const next = await workbench.api.connectOpenCode(body)
+      setStatus(next)
+      setPairingLink('')
+      workbench.settings.agents.invalidate()
+      reload()
+    } catch (error) {
+      setError(errorText(error))
+    } finally {
+      setConnecting(false)
+    }
+  }
+
+  const state = status?.state ?? 'unknown'
+  const connected = state === 'ready'
+  const environmentOverride = status?.credentialSource === 'environment'
+  const action = state === 'expired' ? '重新连接' : state === 'offline' ? '重试连接' : '连接'
+  const stateText: Record<string, string> = {
+    ready: '已连接', notPaired: '未连接', expired: '连接已失效', offline: '服务离线', incompatible: '版本不兼容', unknown: '状态未知',
+  }
+
+  return <article className="settings-card settings-pad" aria-label="OpenCode 连接">
+    <div className="settings-row">
+      <span><strong>OpenCode 连接</strong><small>自动发现本机服务并完成一次性配对，凭据仅保存到当前 Windows 用户</small></span>
+      <span className="settings-actions">
+        <button type="button" className="secondary-button" disabled={loading || connecting} onClick={() => void load()}>刷新</button>
+        {!connected && !environmentOverride && <button type="button" className="primary-button" disabled={loading || connecting || status?.pairingInProgress} onClick={() => void connect()}>
+          {connecting ? '正在配对…' : action}
+        </button>}
+      </span>
+    </div>
+    <dl className="settings-paths">
+      <div><dt>状态</dt><dd>{loading ? '正在读取…' : stateText[state] || state}{status?.version ? ` · ${status.version}` : ''}</dd></div>
+      <div><dt>服务地址</dt><dd>{status?.server || '尚未发现'}</dd></div>
+      {status?.pairedAt && <div><dt>配对时间</dt><dd><time dateTime={status.pairedAt} title={status.pairedAt}>{relativeTime(status.pairedAt)}</time></dd></div>}
+    </dl>
+    {environmentOverride && <p className="muted">当前凭据由 MIEDECK_OPENCODE_TOKEN 提供；移除该变量后可在界面连接。</p>}
+    {status?.statusDetail && <p className="muted">{status.statusDetail}</p>}
+    {!connected && !environmentOverride && status && !status.canAutoPair && <p className="muted">{status.autoPairDetail}</p>}
+    <ErrorLine>{error}</ErrorLine>
+    {!connected && !environmentOverride && <details className="settings-details">
+      <summary>高级：手动地址或配对链接</summary>
+      <label className="settings-row"><span><strong>本机服务地址</strong><small>仅在 OpenCode 使用非默认端口或独立服务时填写</small></span>
+        <input value={server} onChange={(event) => setServer(event.target.value)} placeholder="http://127.0.0.1:28894" inputMode="url" /></label>
+      <label className="settings-row"><span><strong>一次性配对链接</strong><small>粘贴 OpenCode 生成的 /auth/connect/ 链接；不会显示或保存配对码</small></span>
+        <input value={pairingLink} onChange={(event) => setPairingLink(event.target.value)} placeholder="http://127.0.0.1:28894/auth/connect/…" inputMode="url" /></label>
+      <div className="settings-row"><span><strong>使用高级信息连接</strong><small>链接地址必须与目标服务一致</small></span>
+        <button type="button" className="secondary-button" disabled={connecting || (!server.trim() && !pairingLink.trim())} onClick={() => void connect(true)}>
+          {connecting ? '正在配对…' : '使用填写内容连接'}
+        </button>
+      </div>
+    </details>}
+  </article>
+}
+
+function DevinConnectionCard({ workbench, reload }: { workbench: Workbench; reload: () => void }) {
+  const [status, setStatus] = useState<WorkbenchDevinConnectionStatus>()
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState('')
+
+  async function load(silent = false, force = false) {
+    if (!silent) setLoading(true)
+    setError('')
+    const wasPending = status?.state === 'loginPending'
+    try {
+      const next = force ? await workbench.api.refreshDevinConnection() : await workbench.api.devinConnection()
+      setStatus(next)
+      if (wasPending && next.state !== 'loginPending') {
+        workbench.settings.agents.invalidate()
+        reload()
+      }
+    } catch (error) {
+      setError(errorText(error))
+    } finally {
+      if (!silent) setLoading(false)
+    }
+  }
+
+  useEffect(() => { void load() }, [workbench])
+  useEffect(() => {
+    if (status?.state !== 'loginPending') return
+    const timer = window.setInterval(() => void load(true), 1500)
+    return () => window.clearInterval(timer)
+  }, [status?.state, workbench])
+
+  async function login() {
+    setBusy('login')
+    setError('')
+    try {
+      setStatus(await workbench.api.loginDevin())
+    } catch (error) {
+      setError(errorText(error))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function cancel() {
+    setBusy('cancel')
+    setError('')
+    try {
+      setStatus(await workbench.api.cancelDevinLogin())
+      workbench.settings.agents.invalidate()
+      reload()
+    } catch (error) {
+      setError(errorText(error))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function copyCommand() {
+    if (!status?.loginCommand) return
+    try {
+      await navigator.clipboard.writeText(status.loginCommand)
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      setError('无法访问剪贴板，请手动复制登录命令')
+    }
+  }
+
+  const state = status?.state ?? 'cliMissing'
+  const connected = state === 'ready' || state === 'envCredential'
+  const pending = state === 'loginPending' || !!status?.loginInProgress
+  const stateText: Record<string, string> = {
+    ready: '已连接', envCredential: '环境变量凭据', needsLogin: '需要登录', loginPending: '等待浏览器授权',
+    incompatible: '版本不兼容', offline: '离线', cliMissing: '未找到 CLI',
+  }
+
+  return <article className="settings-card settings-pad" aria-label="Devin 连接">
+    <div className="settings-row">
+      <span><strong>Devin 连接</strong><small>自动发现 Devin CLI；登录由官方 OAuth 浏览器流程完成，MieDeck 不读取或保存令牌</small></span>
+      <span className="settings-actions">
+        <button type="button" className="secondary-button" disabled={loading || !!busy} onClick={() => void load(false, true)}>刷新</button>
+        {pending && <button type="button" className="secondary-button" disabled={!!busy} onClick={() => void cancel()}>{busy === 'cancel' ? '正在取消…' : '取消登录'}</button>}
+        {!connected && !pending && <button type="button" className="primary-button" disabled={loading || !!busy || !status?.canLogin} onClick={() => void login()}>
+          {busy === 'login' ? '正在启动…' : state === 'offline' ? '重试登录' : '登录 Devin'}
+        </button>}
+      </span>
+    </div>
+    <dl className="settings-paths">
+      <div><dt>状态</dt><dd>{loading && !status ? '正在读取…' : stateText[state] || state}{status?.version ? ` · ${status.version}` : ''}</dd></div>
+      <div><dt>CLI</dt><dd>{status?.cliPath || '尚未发现'}{status?.cliSource && status.cliSource !== 'none' ? ` · ${status.cliSource}` : ''}</dd></div>
+      {status?.desktopPath && <div><dt>桌面程序</dt><dd>{status.desktopPath}</dd></div>}
+    </dl>
+    {status?.statusDetail && <p className="muted">{status.statusDetail}</p>}
+    {status?.credentialSource === 'environment' && <p className="muted">当前使用 WINDSURF_API_KEY。MieDeck 只检测该变量是否存在，不会读取或显示其值。</p>}
+    {pending && <div className="settings-row"><span><strong>等待授权</strong><small>请在浏览器中完成 Devin 登录；此页面会自动检测完成状态</small></span>
+      <span className="settings-actions">
+        {status?.loginUrl && <button type="button" className="secondary-button" onClick={() => window.open(status.loginUrl, '_blank', 'noopener')}>打开授权页</button>}
+        <button type="button" className="text-button" onClick={() => void copyCommand()}>{copied ? '已复制' : '复制登录命令'}</button>
+      </span>
+    </div>}
+    {!connected && !pending && status?.loginCommand && <div className="settings-row"><span><strong>手动登录兜底</strong><small>如果浏览器没有自动打开，请在本机终端执行该命令，然后点刷新</small></span>
+      <button type="button" className="text-button" onClick={() => void copyCommand()}>{copied ? '已复制' : '复制登录命令'}</button>
+    </div>}
+    <ErrorLine>{error}</ErrorLine>
+  </article>
+}
+
+function Agents({ workbench, agents, reload }: { workbench: Workbench; agents: EcosystemResponse['agents']; reload: () => void }) {
   const [opening, setOpening] = useState('')
   const [result, setResult] = useState('')
   const [error, setError] = useState('')
@@ -213,10 +405,13 @@ function Agents({ workbench, agents }: { workbench: Workbench; agents: Ecosystem
       setOpening('')
     }
   }
+  const visibleAgents = agents.filter((agent) => agent.provider !== 'opencode' && agent.provider !== 'devin')
   return <>
+    <OpenCodeConnectionCard workbench={workbench} reload={reload} />
+    <DevinConnectionCard workbench={workbench} reload={reload} />
     <ErrorLine>{error}</ErrorLine>{result && <p className="settings-result-path" role="status">已打开 {result}</p>}
-    {!agents.length && <p className="settings-empty">暂无 Agent 配置</p>}
-    {agents.map((agent) => <article className="settings-card settings-agent" key={agent.id}>
+    {!visibleAgents.length && <p className="settings-empty">暂无其他 Agent 配置</p>}
+    {visibleAgents.map((agent) => <article className="settings-card settings-agent" key={agent.id}>
       <header>
         <AgentMark provider={agent.provider} name={agent.name} avatarUrl={agent.avatarUrl ?? undefined} />
         <div><h3>{agent.name}</h3><small><i className={`state-dot target-${agent.availability}`} />{agentStatusLabels[agent.availability]}</small></div>
@@ -379,7 +574,7 @@ export default function SettingsView({ workbench, theme, close, initialPage = 'g
         {page === 'archive' && <Archived workbench={workbench} />}
         {section && loadError && <div className="settings-load-error"><ErrorLine>{loadError}</ErrorLine><button type="button" className="secondary-button" onClick={() => reload(section)}>重试</button></div>}
         {section && !agents && !rules && !skills && !mcp && !loadError && <p className="settings-empty" role="status">正在读取本机配置…</p>}
-        {agents && <Agents workbench={workbench} agents={agents} />}
+        {agents && <Agents workbench={workbench} agents={agents} reload={() => reload('agents')} />}
         {rules && <RuleSettings workbench={workbench} rules={rules}
           update={(rules) => {
             if (settings.rules.peek()?.exists !== rules.exists) settings.skills.invalidate()

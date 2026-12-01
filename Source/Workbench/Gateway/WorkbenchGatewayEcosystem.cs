@@ -28,6 +28,40 @@ public sealed partial class WorkbenchGatewayServer
         string method = Context.Request.HttpMethod;
         switch (PartList)
         {
+            case ["settings", "opencode"] when method == "GET":
+            case ["settings", "opencode", "connection"] when method == "GET":
+                var ConnectionStatus = await RequireOpenCodeProvider().ReadConnectionStatusAsync(Cancellation).ConfigureAwait(false);
+                await WriteJsonAsync(Context.Response, 200, ConnectionStatus, Cancellation).ConfigureAwait(false);
+                return;
+            case ["settings", "opencode", "connect"] when method == "POST":
+            case ["settings", "opencode", "connection"] when method == "POST":
+                var ConnectBody = await ReadBodyAsync(Context.Request, Cancellation, Optional: true).ConfigureAwait(false);
+                string? pairingLink = ConnectBody.ValueKind == JsonValueKind.Object ? OptionalText(ConnectBody, "pairingLink") : null;
+                string? server = ConnectBody.ValueKind == JsonValueKind.Object ? OptionalText(ConnectBody, "server") : null;
+                var ConnectedStatus = await RequireOpenCodeProvider().ConnectAsync(server, pairingLink, Cancellation).ConfigureAwait(false);
+                await RefreshTargetsAfterLaunchAsync(Cancellation).ConfigureAwait(false);
+                await WriteJsonAsync(Context.Response, 200, ConnectedStatus, Cancellation).ConfigureAwait(false);
+                return;
+            case ["settings", "devin"] when method == "GET":
+                var DevinStatus = await RequireDevinProvider().ReadConnectionStatusAsync(Cancellation).ConfigureAwait(false);
+                await WriteJsonAsync(Context.Response, 200, DevinStatus, Cancellation).ConfigureAwait(false);
+                return;
+            case ["settings", "devin", "login"] when method == "POST":
+                var DevinProvider = RequireDevinProvider();
+                var LoginStatus = await DevinProvider.LoginAsync(Cancellation).ConfigureAwait(false);
+                _ = RefreshTargetsWhenDevinLoginSettlesAsync(DevinProvider);
+                await WriteJsonAsync(Context.Response, 202, LoginStatus, Cancellation).ConfigureAwait(false);
+                return;
+            case ["settings", "devin", "login", "cancel"] when method == "POST":
+                var CancelledDevinStatus = await RequireDevinProvider().CancelLoginAsync(Cancellation).ConfigureAwait(false);
+                await RefreshTargetsAfterLaunchAsync(Cancellation).ConfigureAwait(false);
+                await WriteJsonAsync(Context.Response, 200, CancelledDevinStatus, Cancellation).ConfigureAwait(false);
+                return;
+            case ["settings", "devin", "refresh"] when method == "POST":
+                var RefreshedDevinStatus = await RequireDevinProvider().ReadConnectionStatusAsync(Cancellation, Refresh: true).ConfigureAwait(false);
+                await RefreshTargetsAfterLaunchAsync(Cancellation).ConfigureAwait(false);
+                await WriteJsonAsync(Context.Response, 200, RefreshedDevinStatus, Cancellation).ConfigureAwait(false);
+                return;
             case ["settings", "ecosystem"] when method == "GET":
                 var TargetList = await GetTargetsAsync(false, Cancellation).ConfigureAwait(false);
                 var Settings = LoadSettings();
@@ -73,6 +107,24 @@ public sealed partial class WorkbenchGatewayServer
             default:
                 throw NotFound("未知设置接口");
         }
+    }
+
+    private async Task RefreshTargetsWhenDevinLoginSettlesAsync(DevinWorkbenchProvider Provider)
+    {
+        try
+        {
+            var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
+            while (DateTimeOffset.UtcNow < deadline)
+            {
+                await Task.Delay(1500).ConfigureAwait(false);
+                var status = await Provider.ReadConnectionStatusAsync(CancellationToken.None).ConfigureAwait(false);
+                if (status.State == "loginPending") continue;
+                if (status.State is "ready" or "envCredential" or "needsLogin")
+                    await RefreshTargetsAfterLaunchAsync(CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or IOException or OperationCanceledException) { }
     }
 
     private async Task<WorkbenchSkillSyncResult> SyncEcosystemAsync(string Source, string Scope, bool IncludeRules, CancellationToken Cancellation)
@@ -188,6 +240,8 @@ public sealed partial class WorkbenchGatewayServer
             "mcp_config.json", Path.Combine(home, ".gemini", "config", "mcp_config.json"), Path.Combine(home, ".gemini", "settings.json"));
         var Dsh = RelaySessionIdentity.ResolveProfile(Settings, DshRelayRunner.InstanceId);
         Add(Dsh, eWorkbenchProviderKind.Dsh, "deepseek", DshHome, "mcp.json", "mcp_config.json", "settings.json");
+        ProfileList.Add(new(OpenCodeWorkbenchProvider.Instance, "OpenCode Desktop", eWorkbenchProviderKind.Opencode, null, "", []));
+        ProfileList.Add(new(DevinWorkbenchProvider.Instance, "Devin Desktop", eWorkbenchProviderKind.Devin, null, "", []));
         return ProfileList;
 
         void Add(InstanceProfile Profile, eWorkbenchProviderKind Provider, string Avatar, string HomePath, params string[] RelativePathList)

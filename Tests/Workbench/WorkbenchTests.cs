@@ -83,6 +83,10 @@ internal static partial class WorkbenchTests
             await TestUserInputFollowUpAsync(Root, Check);
             Console.WriteLine("[wb] TestV3Ecosystem...");
             await TestV3EcosystemAsync(Root, Check);
+            Console.WriteLine("[wb] TestOpenCodeConnection...");
+            await TestOpenCodeConnectionAsync(Root, Check);
+            Console.WriteLine("[wb] TestDevinConnection...");
+            await TestDevinConnectionAsync(Root, Check);
             Console.WriteLine("[wb] TestV3SeatPermissions...");
             await TestV3SeatPermissionsAsync(Root, Check);
             await TestSessionLifecycleAsync(Root, Check);
@@ -715,7 +719,15 @@ internal static partial class WorkbenchTests
         var Formations = new FormationStore(FormationRoot);
         var Relay = new RelayStore(Path.Combine(Root, "v2-relay"));
         var Settings = new ManagerSettings { InstanceList = [new() { Id = "primary", Name = "测试主实例", HomePath = Root, IsPrimary = true }] };
-        var Formation = new FormationService(Formations, Settings, Catalog: new ReviewCatalog(Root), Conversations: new FormationLifecycleTests.Fake());
+        int activationCount = 0;
+        var Formation = new FormationService(Formations, Settings, Catalog: new ReviewCatalog(Root), Conversations: new FormationLifecycleTests.Fake(),
+            Activate: (Run, Prompt, _) =>
+            {
+                Check(Run.MemberList.Single(Member => Member.Role == eFormationRole.Coordinator).SessionId == "v2-coordinator" &&
+                    Prompt.Contains("等待用户在本会话提出任务"), "V2 activation sends setup instructions to the bound coordinator");
+                activationCount++;
+                return Task.CompletedTask;
+            });
         var Template = Formations.SaveTemplate(new()
         {
             Name = "编队模板", MaxParallel = 2, MemberList =
@@ -778,6 +790,14 @@ internal static partial class WorkbenchTests
         Check(Paused.GetProperty("state").GetString() == "paused" && Formations.Get(runId).State == eFormationState.Paused, "V2 pause forwards to FormationService");
         var Resumed = await PostJsonAsync(Http, $"api/v1/formations/{runId}/action", new { action = "resume" });
         Check(Resumed.GetProperty("state").GetString() == "active", "V2 resume forwards to FormationService");
+        await Formation.ExecuteAsync("member", JsonSerializer.SerializeToElement(new
+        {
+            run_id = runId, member_id = SavedRun.MemberList[0].Id, mode = "bind", session_id = "v2-coordinator", operation_id = "v2-bind-coordinator"
+        }), FormationCaller.Operator(), CancellationToken.None);
+        var Activated = await PostJsonAsync(Http, $"api/v1/formations/{runId}/action", new { action = "activate" });
+        await PostJsonAsync(Http, $"api/v1/formations/{runId}/action", new { action = "activate" });
+        Check(Activated.GetProperty("activationState").GetString() == "delivered" && activationCount == 1 &&
+            Formations.Get(runId).SetupOnly, "V2 activation delivered once and setup-only formation still awaits requirements");
         var Archived = await PostJsonAsync(Http, $"api/v1/formations/{runId}/action", new { action = "archive" });
         Check(Archived.GetProperty("archived").GetBoolean() && Store.FindGroup(groupId)!.Archived, "V2 archive updates formation and linked group");
 
@@ -1643,7 +1663,8 @@ rl.on('line', (line) => {
         var Bootstrap = await GetJsonAsync(Http, "api/v1/bootstrap");
         var TargetList = Bootstrap.GetProperty("targets").EnumerateArray().ToList();
         var KindHashList = TargetList.Select(T => T.GetProperty("provider").GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        Check(KindHashList.SetEquals(new[] { "codex", "claude", "cursor", "dsh", "antigravity" }), "real runtime covers all 5 provider families");
+        Check(KindHashList.SetEquals(new[] { "codex", "claude", "cursor", "dsh", "antigravity", "opencode", "devin" }),
+            "real runtime includes the existing and new provider families");
         var AvatarDict = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["codex"] = "codex", ["claude"] = "claude", ["cursor"] = "grok", ["dsh"] = "deepseek", ["antigravity"] = "gemini"
@@ -1654,7 +1675,10 @@ rl.on('line', (line) => {
             string DefaultModel = Target.GetProperty("defaultModel").GetString()!;
             string[] ModelList = Target.GetProperty("modelList").EnumerateArray().Select(Model => Model.GetString()!).ToArray();
             string[] ThinkingList = Target.GetProperty("thinkingList").EnumerateArray().Select(Effort => Effort.GetString()!).ToArray();
-            Check(Target.GetProperty("avatarUrl").GetString() == "/avatars/" + AvatarDict[Provider] + ".png", "V2 real provider avatar mapping " + Provider);
+            if (AvatarDict.TryGetValue(Provider, out string? avatar))
+                Check(Target.GetProperty("avatarUrl").GetString() == "/avatars/" + avatar + ".png", "V2 real provider avatar mapping " + Provider);
+            else
+                Check(Target.GetProperty("badge").GetString() is { Length: > 0 }, "new provider has a fallback icon " + Provider);
             Check(ModelList.All(Model => !string.IsNullOrWhiteSpace(Model)) && ModelList.Distinct(StringComparer.Ordinal).Count() == ModelList.Length &&
                 ThinkingList.All(Effort => !string.IsNullOrWhiteSpace(Effort)) && (DefaultModel.Length == 0 || ModelList.Contains(DefaultModel, StringComparer.Ordinal)),
                 "V2 real model and effort contract " + Provider);

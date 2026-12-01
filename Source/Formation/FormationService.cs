@@ -447,17 +447,18 @@ public sealed partial class FormationService
         }
         if (!IsExternal(Member.InstanceId)) Member.InstanceId = AgentManagementService.ResolveInstance(LoadSettings(), Member.InstanceId).Id;
         if (Member.Role == eFormationRole.Coordinator && IsExternal(Member.InstanceId)) throw new InvalidOperationException("统筹须绑定真实 Codex 会话");
-        if (Member.Project.Length != 0 && Member.InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId)
+        var Provider = SeatProviders.For(Member.InstanceId);
+        if (Member.Project.Length != 0 && Provider.UsesCwd)
             throw new InvalidOperationException("该执行端使用 cwd 指定工作目录 " + Member.InstanceId);
         if (Member.Cwd.Length != 0 && (!IsExternal(Member.InstanceId) || Member.InstanceId == DshRelayRunner.InstanceId))
             throw new InvalidOperationException("该执行端使用 project 指定项目或工作区 " + Member.InstanceId);
         if (Member.Effort.Length != 0 && !RelayLimits.CodexThinkingList.Contains(Member.Effort))
             throw new InvalidOperationException("未知拟推理强度 " + Member.Effort);
-        if (Member.Model.Length != 0 && Member.InstanceId is DshRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId)
+        if (Member.Model.Length != 0 && !Provider.SupportsModel)
             throw new InvalidOperationException("该执行端沿用会话模型 当前不支持按编队派单指定模型 " + Member.InstanceId);
     }
 
-    private static bool IsExternal(string InstanceId) => InstanceId is CursorRelayRunner.InstanceId or ClaudeRelayRunner.InstanceId or DshRelayRunner.InstanceId or AntigravityRelayRunner.InstanceId;
+    private static bool IsExternal(string InstanceId) => SeatProviders.IsExternal(InstanceId);
     #endregion
 
     #region Tasks and review

@@ -13,6 +13,8 @@ export type WorkbenchProviderKind =
   | "codex"
   | "antigravity"
   | "dsh"
+  | "opencode"
+  | "devin"
   | "claude"
   | "cursor";
 
@@ -419,6 +421,7 @@ export interface WorkbenchFormationSummary {
   state: "active" | "paused" | "completed";
   status: "inProgress" | "blocked" | "archived";
   setupOnly: boolean;
+  activationState: "pending" | "dispatching" | "delivered" | "deliveryUnknown";
   archived: boolean;
   maxParallel: number;
   memberCount: number;
@@ -486,7 +489,7 @@ export interface WorkbenchAttachFormationRequest {
 }
 
 export interface WorkbenchFormationActionRequest {
-  action: "pause" | "resume" | "archive" | "unarchive";
+  action: "activate" | "pause" | "resume" | "archive" | "unarchive";
 }
 
 export interface WorkbenchPreferences {

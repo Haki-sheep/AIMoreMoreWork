@@ -17,6 +17,14 @@ description: 使用 AIMoreMoreWork 在 Codex Claude Code Cursor DSH Antigravity 
 
 原生叶子明确 `subagent_max=0 session_max=0 cross_agent_max=0`，禁止继续委派。分档示例见 [协作方式](references/collaboration-selection.md)。
 
+## OpenCode 与 Devin 路由别名
+
+- 用户说「交给 OpenCode」「让 OpenCode 做」「OpenCode 接力」「用 OpenCode 修」时，必须调用 AIMoreMoreWork 的 `agent_start`，参数 `instance="opencode"`；在 DSH 中工具全名通常是 `mcp__AIMoreMoreWork__agent_start`。
+- 用户说「交给 Devin」「让 Devin 做」「Devin 接力」「用 Devin 修」时，必须调用 AIMoreMoreWork 的 `agent_start`，参数 `instance="devin"`；在 DSH 中工具全名通常是 `mcp__AIMoreMoreWork__agent_start`。
+- 严禁把 `opencode`、`devin` 仅作为宿主原生 subagent 的名称、角色或模型标签来冒充跨端执行。若正准备调用宿主原生 `subagent`，而用户明确提到 OpenCode 或 Devin，停止该调用并改用 AIMoreMoreWork；缺少 AIMoreMoreWork 工具时明确说明未接入，不要伪造派发。
+- `agent_start` 返回后必须保存并使用真实 `task_id`。后续进度和结果用 `agent_task`（DSH 中通常是 `mcp__AIMoreMoreWork__agent_task`）查询，不能仅凭宿主会话里的推测判断完成。
+- OpenCode/Devin 执行方在关键节点用 `relay_progress` 更新 `now/done/left/files`，最终按既有 `relay_report` 或终轮 `<mm-report>` 信封回报。
+
 ## 四步联调
 
 优先用 AIMoreMoreWork MCP，缺少入口时用 [CLI 脚本](scripts/aimoremorework.ps1)。CLI 自动认 `CODEX_HOME` / `CODEX_THREAD_ID`、`ANTIGRAVITY_CONVERSATION_ID` 或 `CLAUDE_CODE_SESSION_ID`，显式 `--caller-instance` / `--caller-thread` 优先。MCP 也可识别宿主元数据。绑定真实当前会话，一次操作只用一个入口。

@@ -27,6 +27,7 @@ public sealed class RelayChannel
     public string FormationRunId { get; internal set; } = "";
     public string CursorCliPath { get; set; } = "";
     public string DshServerUrl { get; set; } = "";
+    public string LocalAgentServer { get; set; } = "";
     public string MainDshServerUrl { get; set; } = "";
     public int AntigravityStepOffset { get; set; }
     public bool AntigravityUsesCli { get; set; }

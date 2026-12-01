@@ -770,6 +770,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         eWorkbenchProviderKind.Cursor => "Cursor",
         eWorkbenchProviderKind.Antigravity => "Antigravity",
         eWorkbenchProviderKind.Dsh => "DSH",
+        eWorkbenchProviderKind.Opencode => "OpenCode Desktop",
+        eWorkbenchProviderKind.Devin => "Devin Local（ACP）",
         _ => InstanceId
     };
 
@@ -782,6 +784,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             return eWorkbenchProviderKind.Cursor;
         if (InstanceId.Equals(AntigravityRelayRunner.InstanceId, StringComparison.OrdinalIgnoreCase) || InstanceId.StartsWith("antigravity", StringComparison.OrdinalIgnoreCase))
             return eWorkbenchProviderKind.Antigravity;
+        if (InstanceId == OpenCodeWorkbenchProvider.Instance) return eWorkbenchProviderKind.Opencode;
+        if (InstanceId == DevinWorkbenchProvider.Instance) return eWorkbenchProviderKind.Devin;
         if (InstanceId.Equals(DshRelayRunner.InstanceId, StringComparison.OrdinalIgnoreCase) || InstanceId.StartsWith("dsh", StringComparison.OrdinalIgnoreCase))
             return eWorkbenchProviderKind.Dsh;
         return eWorkbenchProviderKind.Codex;
@@ -2222,6 +2226,10 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
     private static byte[] Encode(object Message) => JsonSerializer.SerializeToUtf8Bytes(Message, WorkbenchWireJson.Options);
 
     private IWorkbenchProvider RequireProvider(eWorkbenchProviderKind Provider) => ProviderDict.GetValueOrDefault(Provider) ?? throw NotFound("供应商未注册");
+    private OpenCodeWorkbenchProvider RequireOpenCodeProvider() => RequireProvider(eWorkbenchProviderKind.Opencode) as OpenCodeWorkbenchProvider
+        ?? throw NotFound("OpenCode 供应商未注册");
+    private DevinWorkbenchProvider RequireDevinProvider() => RequireProvider(eWorkbenchProviderKind.Devin) as DevinWorkbenchProvider
+        ?? throw NotFound("Devin 供应商未注册");
     private WorkbenchWorkspace RequireWorkspace(string WorkspaceId) => Store.FindWorkspace(WorkspaceId) ?? throw NotFound("工作区不存在");
     private WorkbenchThreadGroup RequireGroup(string GroupId) => Store.FindGroup(GroupId) ?? throw NotFound("会话组不存在");
     private WorkbenchSeatSession RequireSeat(string SeatId) => Store.FindSeat(SeatId) ?? throw NotFound("席位不存在");
@@ -2277,6 +2285,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             case JsonException: return BadRequest("JSON 格式无效");
             case ArgumentException: return BadRequest(Error.Message);
             case KeyNotFoundException: return NotFound("资源不存在");
+            case OpenCodeException failure: return new(failure.Status, failure.Code, failure.Message);
+            case DevinException failure: return new(failure.Status, failure.Code, failure.Message);
             case InvalidOperationException: return Conflict(Error.Message);
             default:
                 Trace.TraceError("Workbench Gateway: {0}", Error);

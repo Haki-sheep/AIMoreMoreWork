@@ -12,3 +12,5 @@ MieDeck 是一个 Windows 桌面工作台。你可以把同一个项目里开着
 3. 打开 `CodexInstanceManager.exe`，进入工作台，点「添加工作区」，选你的项目文件夹。登录要使用的 AI 工具后，就可以选它开始聊天。
 
 解压包里附带 CLI 和协作 Skill。想让已有的 AI 会话直接派发任务，或想从源码构建，可以看 [首次部署指南](docs/首次部署.md)。
+
+从新版源码构建后，可按 [OpenCode Desktop 和 Devin Local 接入指南](docs/OpenCode-Devin.md) 配置两个执行席位。

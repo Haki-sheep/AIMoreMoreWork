@@ -22,6 +22,8 @@
     </EmbeddedResource>
     <EmbeddedResource Include="..\THIRD-PARTY-NOTICES.txt" LogicalName="MmAgentWork.ThirdPartyNotices" />
     <None Include="..\THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" Link="THIRD-PARTY-NOTICES.txt" />
+    <None Include="dsh-integration\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\ai-more-more-work\**" Link="ai-more-more-work\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.21" />
