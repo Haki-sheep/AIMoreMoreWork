@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
+using System.Reflection;
 using System.Text.Json;
 using CodexInstanceManager;
 using CodexInstanceManager.Workbench;
@@ -13,6 +14,20 @@ internal static partial class WorkbenchTests
     private static async Task TestV3CodexAsync(string Root, Action<bool, string> Check)
     {
         string home = Directory.CreateDirectory(Path.Combine(Root, "v3-codex")).FullName;
+        string localAppData = Path.Combine(home, "local-app-data");
+        string cache = Path.Combine(localAppData, "OpenAI", "Codex", "bin");
+        var FindDesktopCliList = typeof(CodexWorkbenchProvider).GetMethod("GetDesktopCachedCliPaths", BindingFlags.Static | BindingFlags.NonPublic)!
+            .CreateDelegate<Func<string, IEnumerable<string>>>();
+        Check(!FindDesktopCliList(localAppData).Any(), "V3 Codex works without a desktop CLI cache");
+        string oldCli = Path.Combine(Directory.CreateDirectory(Path.Combine(cache, "old")).FullName, "codex.exe");
+        string currentCli = Path.Combine(Directory.CreateDirectory(Path.Combine(cache, "current")).FullName, "codex.exe");
+        Directory.CreateDirectory(Path.Combine(cache, "incomplete"));
+        File.WriteAllText(oldCli, "");
+        File.WriteAllText(currentCli, "");
+        File.SetLastWriteTimeUtc(oldCli, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        File.SetLastWriteTimeUtc(currentCli, new DateTime(2026, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+        Check(FindDesktopCliList(localAppData).SequenceEqual(new[] { currentCli, oldCli }),
+            "V3 Codex discovers desktop CLI installations newest first and skips incomplete cache entries");
         string script = Path.Combine(home, "mock-app-server.ps1");
         string log = Path.Combine(home, "rpc.jsonl");
         string powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");

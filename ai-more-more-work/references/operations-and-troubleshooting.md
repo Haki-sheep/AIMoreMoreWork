@@ -16,7 +16,7 @@ Codex 首次使用须完成登录并至少有一个真实会话。实例离线�
 
 工具失败返回 `error_kind`。管理器连接失败、依赖未就绪、查询失败和投递待确认各有独立分类。只有带 `request_id` 的派发或写入操作在投递待确认时才需要按原标识核对和重试。
 
-Windows 工作台启动 Codex 子进程时会保留原有命令搜索顺序。若进程找不到 Git 或 ripgrep，工作台会按已安装的 Git 路径和入选 Codex 程序的同目录补齐可用工具。
+Windows 工作台先从 PATH 查找 Codex CLI，再尝试 `%LOCALAPPDATA%\OpenAI\Codex\bin` 中由 Codex 桌面端下载的 CLI，优先使用最近更新的程序，随后检查桌面应用包与常用 CLI 安装目录。若进程找不到 Git 或 ripgrep，工作台会按已安装的 Git 路径和入选 Codex 程序的同目录补齐可用工具。
 
 ## Rule + Skill 与开机自启
 

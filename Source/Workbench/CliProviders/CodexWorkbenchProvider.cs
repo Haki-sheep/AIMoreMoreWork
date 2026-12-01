@@ -953,6 +953,8 @@ public sealed class CodexWorkbenchProvider : IWorkbenchProvider
                 if (File.Exists(path)) yield return path;
             }
         }
+        foreach (string PathValue in GetDesktopCachedCliPaths(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)))
+            yield return PathValue;
         string? desktopCli = null;
         try
         {
@@ -971,6 +973,18 @@ public sealed class CodexWorkbenchProvider : IWorkbenchProvider
                 string path = Path.Combine(Folder, Name);
                 if (File.Exists(path)) yield return path;
             }
+    }
+
+    internal static IEnumerable<string> GetDesktopCachedCliPaths(string LocalAppData)
+    {
+        string Root = Path.Combine(LocalAppData, "OpenAI", "Codex", "bin");
+        if (!Directory.Exists(Root)) return Array.Empty<string>();
+        return Directory.EnumerateDirectories(Root)
+            .Select(Folder => new FileInfo(Path.Combine(Folder, "codex.exe")))
+            .Where(File => File.Exists)
+            .OrderByDescending(File => File.LastWriteTimeUtc)
+            .ThenBy(File => File.FullName, StringComparer.OrdinalIgnoreCase)
+            .Select(File => File.FullName);
     }
 
     private WorkbenchExternalSession ReadSession(string InstanceId, JsonElement Thread, string Title)
