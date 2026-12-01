@@ -1,6 +1,14 @@
 export const WORKBENCH_PROTOCOL_VERSION = "1" as const;
 export const WORKBENCH_TOKEN_HEADER = "X-Workbench-Token" as const;
 
+export type WorkbenchUpdateRequest = { type: "appUpdate"; action: "check" | "apply" };
+export type WorkbenchUpdateState = { type: "appUpdate" } & (
+  | { phase: "unavailable" }
+  | { phase: "available"; version: string; error?: string }
+  | { phase: "downloading"; version: string; progress: number }
+  | { phase: "restarting"; version: string }
+);
+
 export type WorkbenchProviderKind =
   | "codex"
   | "antigravity"

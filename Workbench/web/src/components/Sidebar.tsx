@@ -15,6 +15,7 @@ import type { WorkbenchTheme } from '../lib/theme'
 import { relativeTime } from '../lib/time'
 import { shortcutTitle } from '../lib/shortcuts'
 import { AgentStatusRow, agentStatusLabels } from './AgentStatusRow'
+import { AppUpdate } from './AppUpdate'
 import { FormationDialog } from './FormationDialog'
 import { formationRoles } from './FormationSeats'
 import { AgentMark, BrandMark, Dialog, ErrorLine, IconButton, seatTarget } from './ui'
@@ -246,6 +247,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
         </button>
         <IconButton className="settings-entry" label="设置" title={shortcutTitle('打开设置', shortcuts.openSettings)} onClick={() => openSettings()}><Settings size={16} /></IconButton>
         <IconButton className="theme-toggle" label={theme === 'dark' ? '切换至浅色主题' : '切换至深色主题'} disabled={preferenceChecking} onClick={toggleTheme}>{theme === 'dark' ? <Sun size={16} /> : <Moon size={15} />}</IconButton>
+        <AppUpdate />
         <div id="workbench-agent-list" className="agent-scroll" role="region" aria-label="本机 Agent 列表" hidden={!agentTrayOpen}>
           <div className="agent-refresh"><IconButton label="刷新本机 Agent" disabled={!bootstrapReady || refreshing} onClick={() => void refreshTargets()}><RefreshCw size={13} className={refreshing ? 'spin' : ''} /></IconButton></div>
           {!targets.length && <p className="rail-empty">{bootstrapReady ? '未发现本机 Agent' : '等待发现 Agent'}</p>}

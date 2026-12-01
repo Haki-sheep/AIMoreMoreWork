@@ -6,7 +6,7 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace CodexInstanceManager.Workbench;
 
-public sealed class WorkbenchForm : Form
+public sealed partial class WorkbenchForm : Form
 {
     private static readonly Color DarkBackground = Color.FromArgb(0x1F, 0x1E, 0x1D);
     private static readonly Color LightBackground = Color.FromArgb(0xF5, 0xF4, 0xED);
@@ -48,9 +48,10 @@ public sealed class WorkbenchForm : Form
     private Point lastDragPoint;
     private Uri? ActiveBaseUri;
 
-    public WorkbenchForm(WorkbenchRuntime Runtime, bool DarkMode = true, Func<DateTime>? LocalNow = null)
+    public WorkbenchForm(WorkbenchRuntime Runtime, bool DarkMode = true, Func<DateTime>? LocalNow = null, Action<Action>? RestartForUpdate = null)
     {
         this.Runtime = Runtime;
+        this.RestartForUpdate = RestartForUpdate;
         this.LocalNow = LocalNow ?? (() => DateTime.Now);
         Theme = new AppTheme(DarkMode);
         eIconPeriod = AppArtwork.GetIconPeriod(this.LocalNow());
@@ -277,6 +278,10 @@ public sealed class WorkbenchForm : Form
                 case "window":
                     if (Body.TryGetProperty("action", out var Action) && Action.ValueKind == JsonValueKind.String) HandleWindowAction(Action.GetString());
                     break;
+                case "appUpdate":
+                    if (Body.TryGetProperty("action", out var UpdateAction) && UpdateAction.ValueKind == JsonValueKind.String)
+                        HandleUpdateAction(UpdateAction.GetString());
+                    break;
             }
         }
         catch (JsonException) { }
@@ -484,6 +489,8 @@ public sealed class WorkbenchForm : Form
     {
         if (Disposing && !IsDisposed)
         {
+            UpdateLifetime.Cancel();
+            UpdateLifetime.Dispose();
             Runtime.SetFolderPicker(null);
             VisibleChanged -= OnWorkbenchVisibilityChanged;
             if (Browser.CoreWebView2 is { } Core) Core.WebMessageReceived -= OnWebMessageReceived;

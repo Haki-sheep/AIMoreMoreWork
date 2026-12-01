@@ -35,7 +35,7 @@ export function seatTarget(seat: WorkbenchSeatSession, targets: WorkbenchAgentTa
   return targets.find((target) => target.provider === seat.provider && target.instanceId === seat.instanceId)
 }
 
-export function Dialog({ title, children, close, className = '' }: { title: string; children: ReactNode; close: () => void; className?: string }) {
+export function Dialog({ title, children, close, className = '' }: { title: string; children: ReactNode; close?: () => void; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   useEffect(() => {
@@ -44,8 +44,8 @@ export function Dialog({ title, children, close, className = '' }: { title: stri
     return () => dialog?.close()
   }, [])
 
-  return <dialog ref={ref} className={`dialog ${className}`} aria-labelledby={id} onCancel={(event) => { event.preventDefault(); close() }}>
-    <div className="dialog-header"><h2 id={id}>{title}</h2><IconButton label="关闭" onClick={close}><X size={17} /></IconButton></div>
+  return <dialog ref={ref} className={`dialog ${className}`} aria-labelledby={id} onCancel={(event) => { event.preventDefault(); close?.() }}>
+    <div className="dialog-header"><h2 id={id}>{title}</h2>{close && <IconButton label="关闭" onClick={close}><X size={17} /></IconButton>}</div>
     {children}
   </dialog>
 }

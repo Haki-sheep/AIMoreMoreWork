@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
+import type { WorkbenchUpdateRequest, WorkbenchUpdateState } from '../../../../Source/Workbench/Contracts/workbench.v1'
 
 export type HostWindowAction = 'drag' | 'minimize' | 'maximize' | 'close'
 
 type HostMessage = { type: 'windowState'; maximized: boolean; appAvatarUrl?: string }
 type HostWebView = {
-  postMessage: (message: { type: 'window'; action: HostWindowAction }) => void
+  postMessage: (message: { type: 'window'; action: HostWindowAction } | WorkbenchUpdateRequest) => void
   addEventListener: (type: 'message', listener: (event: { data: unknown }) => void) => void
   removeEventListener: (type: 'message', listener: (event: { data: unknown }) => void) => void
 }
@@ -20,6 +21,32 @@ export function usesCustomTitleBar() {
 
 export function sendWindowAction(action: HostWindowAction) {
   hostWebView()?.postMessage({ type: 'window', action })
+}
+
+export function useHostUpdate() {
+  const [state, setState] = useState<WorkbenchUpdateState>({ type: 'appUpdate', phase: 'unavailable' })
+  useEffect(() => {
+    if (!usesCustomTitleBar()) return
+    const webview = hostWebView()
+    if (!webview) return
+    function receive(event: { data: unknown }) {
+      const message = event.data as WorkbenchUpdateState | null
+      if (message?.type === 'appUpdate') setState(message)
+    }
+    const check = () => webview.postMessage({ type: 'appUpdate', action: 'check' })
+    webview.addEventListener('message', receive)
+    check()
+    const interval = window.setInterval(check, 60 * 60 * 1000)
+    return () => {
+      window.clearInterval(interval)
+      webview.removeEventListener('message', receive)
+    }
+  }, [])
+  return state
+}
+
+export function applyHostUpdate() {
+  hostWebView()?.postMessage({ type: 'appUpdate', action: 'apply' })
 }
 
 export function useHostAppAvatar() {

@@ -227,9 +227,17 @@ public sealed class MainForm : Form
         if (PreviewOnly) return;
         if (Workbench is null) throw new InvalidOperationException("当前进程未初始化工作台服务");
         if (WorkbenchWindow is null || WorkbenchWindow.IsDisposed)
-            WorkbenchWindow = new WorkbenchForm(Workbench, Settings.DarkMode, LocalNow);
+            WorkbenchWindow = new WorkbenchForm(Workbench, Settings.DarkMode, LocalNow, RestartForUpdate);
         if (!WorkbenchWindow.Visible && !Visible) RefreshOpeningIcon();
         WorkbenchWindow.ShowAndFocus();
+    }
+
+    private void RestartForUpdate(Action Schedule)
+    {
+        if (Agents.IsBusy) throw new InvalidOperationException("实例配置操作仍在进行，请完成后重试更新");
+        Schedule();
+        AllowExit = true;
+        Close();
     }
 
     private void ShowInstanceManager()

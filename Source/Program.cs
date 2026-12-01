@@ -12,6 +12,7 @@ public static class Program
     [STAThread]
     public static void Main(string[] ArgumentList)
     {
+        Velopack.VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
         if (ArgumentList.Length == 2 && ArgumentList[0] == "--relay-mcp")
         {
             try { RelayMcp.RunAsync(ArgumentList[1], Console.OpenStandardInput(), Console.OpenStandardOutput(), CancellationToken.None).GetAwaiter().GetResult(); }

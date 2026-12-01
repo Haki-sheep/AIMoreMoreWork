@@ -2030,6 +2030,44 @@ it('lists recent sessions newest first with their project when the recent filter
   expect(sidebar().queryByText(group.title)).toBeNull()
 })
 
+it('shows an update only when available and reports download progress after confirmation', () => {
+  window.__WORKBENCH_CONFIG__ = { titleBar: 'custom' }
+  const host = new EventTarget()
+  const postMessage = vi.fn()
+  vi.stubGlobal('chrome', { webview: { postMessage, addEventListener: host.addEventListener.bind(host), removeEventListener: host.removeEventListener.bind(host) } })
+  const workbench = createWorkbench(createApi('test'), () => 'ws://127.0.0.1')
+  vi.spyOn(workbench, 'start').mockImplementation(() => {})
+  const receive = (phase: string, fields = {}) => act(() => {
+    host.dispatchEvent(new MessageEvent('message', { data: { type: 'appUpdate', phase, ...fields } }))
+  })
+  render(<App workbench={workbench} />)
+  const updateButton = () => screen.getByRole('button', { name: '有新版可更新' })
+  expect(postMessage).toHaveBeenCalledWith({ type: 'appUpdate', action: 'check' })
+  expect(screen.queryByRole('button', { name: '有新版可更新' })).toBeNull()
+
+  receive('available', { version: '2.2.0' })
+  fireEvent.click(updateButton())
+  expect(screen.getByRole('dialog', { name: '更新 MieDeck 2.2.0' }).textContent).toContain('更新会自动重启软件并暂时停止您的 Agent')
+  fireEvent.click(screen.getByRole('button', { name: '取消' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(postMessage).not.toHaveBeenCalledWith({ type: 'appUpdate', action: 'apply' })
+
+  fireEvent.click(updateButton())
+  fireEvent.click(screen.getByRole('button', { name: '确认' }))
+  expect(postMessage).toHaveBeenCalledWith({ type: 'appUpdate', action: 'apply' })
+  receive('downloading', { version: '2.2.0', progress: 42 })
+  expect(screen.getByRole('progressbar', { name: '更新进度' })).toHaveProperty('value', 42)
+  expect(screen.queryByRole('button', { name: '取消' })).toBeNull()
+  receive('available', { version: '2.2.0', error: '下载超时' })
+  expect(screen.getByRole('alert').textContent).toBe('下载超时')
+  fireEvent.click(screen.getByRole('button', { name: '确认' }))
+  receive('restarting', { version: '2.2.0' })
+  expect(screen.getByText('正在重启 MieDeck…')).toBeTruthy()
+  expect(screen.getByRole('progressbar', { name: '更新进度' })).toHaveProperty('value', 100)
+  receive('unavailable')
+  expect(screen.queryByRole('button', { name: '有新版可更新' })).toBeNull()
+})
+
 it('draws the window chrome only when the host opts in and relays window actions to it', () => {
   const listeners: ((event: { data: unknown }) => void)[] = []
   const postMessage = vi.fn()
