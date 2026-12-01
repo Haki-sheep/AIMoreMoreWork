@@ -428,6 +428,7 @@ export interface WorkbenchFormationSummary {
   groupId?: string;
   createdAt: string;
   members: WorkbenchFormationMemberSummary[];
+  requirement?: string;
 }
 
 export interface WorkbenchFormationTemplateSummary {
@@ -481,6 +482,7 @@ export interface WorkbenchCreateFormationResponse {
   formation: WorkbenchFormationSummary;
   group: WorkbenchThreadGroup;
   seats: WorkbenchSeatSession[];
+  startupError?: string | null;
 }
 
 export interface WorkbenchAttachFormationRequest {

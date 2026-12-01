@@ -48,11 +48,12 @@ public sealed partial class WorkbenchGatewayServer
             }
         }
         var Input = Body.Deserialize<WorkbenchCreateFormationRequest>(WorkbenchWireJson.Options)!;
+        string Requirement = Input.Requirement?.Trim() ?? "";
+        WorkbenchCreateFormationResponse Linked;
         await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
         try
         {
             var Workspace = RequireWorkspace(WorkspaceId);
-            string Requirement = Input.Requirement?.Trim() ?? "";
             string Theme = Input.Theme?.Trim() ?? "";
             if (Theme.Length == 0 && Requirement.Length != 0) Theme = "编队 " + DateTime.Now.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
             if (Input.TemplateId is not null && Input.Members is { Count: > 0 })
@@ -102,9 +103,21 @@ public sealed partial class WorkbenchGatewayServer
                 MaxParallel = Input.MaxParallel ?? Template?.MaxParallel ?? 3, MemberList = MemberList
             };
             var Run = (FormationRun)await ExecuteFormationAsync("create", new { operation_id = NewId(), formation = Request }, Cancellation).ConfigureAwait(false);
-            return await LinkFormationAsync(Run, Workspace.Id, Cancellation).ConfigureAwait(false);
+            Linked = await LinkFormationAsync(Run, Workspace.Id, Cancellation).ConfigureAwait(false);
         }
         finally { FormationGate.Release(); }
+        if (Requirement.Length == 0) return Linked;
+        var Controller = Linked.Seats.Single(Seat => Seat.Owner == eWorkbenchSeatOwner.Workbench);
+        try
+        {
+            var Message = WorkbenchWireJson.ToElement(new { clientRequestId = "formation-start:" + Linked.Formation.RunId, prompt = Requirement });
+            var Queued = await QueueMessageAsync(Controller.Id, Message, Lifetime.Token).ConfigureAwait(false);
+            return Linked with { Seats = Linked.Seats.Select(Seat => Seat.Id == Controller.Id ? Queued.Seat : Seat).ToList() };
+        }
+        catch (Exception Error) when (Error is ApiError or IOException or InvalidOperationException)
+        {
+            return Linked with { StartupError = "编队需求已保存，发送未入队：" + Error.Message };
+        }
     }
 
     private async Task ResolveFormationModelsAsync(List<FormationMember> MemberList, CancellationToken Cancellation)
@@ -421,7 +434,7 @@ public sealed partial class WorkbenchGatewayServer
             .Count(Attempt => Attempt.State is eFormationAttemptState.Dispatching or eFormationAttemptState.Running or eFormationAttemptState.AwaitingStop),
         GroupId, Run.CreatedAt, Run.MemberList.Select(Member => new WorkbenchFormationMemberSummary(Member.Id, Member.Role,
             Member.DisplayName, Member.InstanceId, FormationProvider(Member.InstanceId), Member.Model, Member.Effort,
-            EmptyAsNull(Member.SessionId), Member.DispatchMode)).ToList());
+            EmptyAsNull(Member.SessionId), Member.DispatchMode)).ToList(), Run.RevisionList.LastOrDefault()?.Requirement ?? "");
 
     private static eWorkbenchProviderKind? FormationProvider(string InstanceId) => SeatProviders.For(InstanceId).Id switch
     {

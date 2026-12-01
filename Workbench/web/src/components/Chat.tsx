@@ -409,6 +409,15 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
   const [away, setAway] = useState(false)
   const outgoing = useStore(workbench.store, (state) => state.outgoing[seat.id] ?? emptyOutgoing)
   const { items, receipts } = transcript
+  const requirement = useStore(workbench.store, (state) => {
+    if (seat.owner !== 'workbench' || !seat.formationMemberId) return undefined
+    const group = state.groups.find((entry) => entry.id === seat.groupId)
+    return state.formations?.runs.find((run) => run.runId === group?.formationRunId)?.requirement
+  })
+  const startupFailed = receipts.some((receipt) => receipt.clientRequestId.startsWith('formation-start:') &&
+    (receipt.state === 'failed' || receipt.state === 'cancelled'))
+  const showRequirement = !!requirement && transcript.ready && (startupFailed ||
+    !items.some((item) => item.kind === 'userMessage' && item.text === requirement))
   const { optimistic } = outgoing
   const editableItemId = online ? editableStoppedMessage(seat, transcript, outgoing)?.item.itemId : undefined
   const { turns, unboundFailures } = useMemo(() => groupTimeline({
@@ -491,7 +500,12 @@ export const Chat = memo(function Chat({ workbench, seat, title, target, transcr
       follow.current = remaining <= (follow.current ? 48 : 2)
       setAway(!follow.current)
     }}>
-      {!hasContent ? <div className="chat-empty">
+      {showRequirement && <details className="formation-requirement" open={!hasContent}>
+        <summary>编队需求</summary>
+        <Markdown text={requirement} />
+        <button type="button" className="secondary-button" onClick={() => workbench.editDraft(seat.id, (draft) => ({ ...draft, prompt: requirement }))}>填入输入框</button>
+      </details>}
+      {!hasContent && !showRequirement ? <div className="chat-empty">
         <div className="empty-icon"><Inbox size={26} strokeWidth={1.5} /></div>
         <h2>{!transcript.ready && online ? '正在同步会话' : title}</h2>
         <p>{!transcript.ready ? online ? '正在读取消息历史…' : '连接网关后载入消息历史' : '发送第一条消息以开始工作'}</p>

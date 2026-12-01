@@ -1261,12 +1261,12 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                             var Member = FormationService.RequireWorkbenchMember(Run!, MemberId!, Seat.InstanceId);
                             if (Member.Role == eFormationRole.Coordinator) CheckFormationWorkspace(Run!, Turn.Request.Cwd);
                             if (Member.SessionId != TargetExternalId) throw Conflict("原生席位会话已变化 请重新发送");
-                            return Dispatch();
+                            return Dispatch(Seat.Provider != eWorkbenchProviderKind.Codex || !Run!.SetupOnly);
                         }
                     }
                 }
 
-                Task<WorkbenchCommandReceipt> Dispatch()
+                Task<WorkbenchCommandReceipt> Dispatch(bool bootstrapFormation = false)
                 {
                     Turn.Token.ThrowIfCancellationRequested();
                     RequireNoDeliveryUnknown(Seat, TargetExternalId);
@@ -1284,7 +1284,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                         return true;
                     });
                     PublishEvents(EventList);
-                    if (FormationRunId is not null && Seat.Owner == eWorkbenchSeatOwner.Workbench && Seat.Provider != eWorkbenchProviderKind.Codex)
+                    if (FormationRunId is not null && Seat.Owner == eWorkbenchSeatOwner.Workbench && bootstrapFormation)
                         Activation = RequireFormationService().BeginWorkbenchActivation(FormationRunId, MemberId!, Seat.InstanceId,
                             TargetExternalId, Turn.Request.ClientRequestId);
                     Turn.DispatchStarted = true;

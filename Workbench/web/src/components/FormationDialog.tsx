@@ -71,6 +71,11 @@ export function FormationDialog({ workbench, workspaceId, workspaces, targets, c
     const seat = result.seats.find((entry) => !entry.archived && memberId && entry.formationMemberId === memberId)
       ?? result.seats.find((entry) => !entry.archived && entry.owner === 'workbench')
     await workbench.refresh(result.group.workspaceId, seat?.id, true)
+    if (result.startupError) {
+      if (seat && result.formation.requirement)
+        workbench.editDraft(seat.id, (draft) => ({ ...draft, prompt: draft.prompt || result.formation.requirement! }))
+      workbench.reportError(result.startupError)
+    }
     close()
   }
 
@@ -128,7 +133,7 @@ export function FormationDialog({ workbench, workspaceId, workspaces, targets, c
               {preset && <FormationSeats rows={rows} targets={targets} update={(next) => setConfigured({ presetId: preset.id, rows: next })} />}
             </>}
             {templateId && <p className="muted">统筹实例与模型沿用模板配置</p>}
-            <label>需求<textarea name="requirement" rows={3} placeholder="留空时只创建席位" /></label>
+            <label>需求<textarea name="requirement" rows={3} placeholder="填写后自动发给统筹，留空只创建席位" /></label>
           </fieldset>
           <div className="dialog-footer"><button className="primary-button" disabled={busy || !project || (!templateId && !members)}>{busy ? '创建中…' : '创建编队'}</button></div>
         </form>}

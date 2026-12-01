@@ -576,8 +576,8 @@ public sealed class CodexWorkbenchProvider : IWorkbenchProvider
     private static List<object> ReadTurnInput(WorkbenchSendRequest Request)
     {
         var InputList = new List<object>();
-        if (Request.Prompt.Length != 0)
-            InputList.Add(new { type = "text", text = Request.Prompt, text_elements = Array.Empty<object>() });
+        if (Request.ProviderPrompt.Length != 0)
+            InputList.Add(new { type = "text", text = Request.ProviderPrompt, text_elements = Array.Empty<object>() });
         foreach (var Attachment in Request.Attachments)
         {
             using var FileStream = Attachment.OpenRead();

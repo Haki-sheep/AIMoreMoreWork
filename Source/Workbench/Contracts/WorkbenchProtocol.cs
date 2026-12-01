@@ -438,7 +438,7 @@ public sealed record WorkbenchFormationMemberSummary(string Id, eFormationRole R
 
 public sealed record WorkbenchFormationSummary(string RunId, string Theme, eFormationState State, eFormationStatus Status,
     bool SetupOnly, bool Archived, int MaxParallel, int MemberCount, int RunningCount, string? GroupId,
-    DateTimeOffset CreatedAt, List<WorkbenchFormationMemberSummary> Members);
+    DateTimeOffset CreatedAt, List<WorkbenchFormationMemberSummary> Members, string Requirement = "");
 
 public sealed record WorkbenchFormationTemplateSummary(string Id, string Name, int Version, int MaxParallel, int MemberCount);
 
@@ -456,7 +456,7 @@ public sealed record WorkbenchCreateFormationRequest(string WorkspaceId, string?
     string? Model = null, string? Effort = null, int? MaxParallel = null, List<WorkbenchFormationMemberRequest>? Members = null);
 
 public sealed record WorkbenchCreateFormationResponse(WorkbenchFormationSummary Formation, WorkbenchThreadGroup Group,
-    List<WorkbenchSeatSession> Seats);
+    List<WorkbenchSeatSession> Seats, string? StartupError = null);
 
 public sealed record WorkbenchAttachFormationRequest(string WorkspaceId);
 
