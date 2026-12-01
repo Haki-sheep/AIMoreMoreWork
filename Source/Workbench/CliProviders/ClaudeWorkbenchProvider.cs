@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
@@ -63,6 +64,11 @@ public sealed class ClaudeWorkbenchProvider : IWorkbenchProvider
                 ModelList = ModelThinkingDict.Keys.ToList();
                 ModelThinkingDict.TryAdd(defaultModel, []);
             }
+            catch (HttpRequestException Error) when (Error.StatusCode == HttpStatusCode.Unauthorized && !Cancellation.IsCancellationRequested)
+            {
+                eAvailability = eWorkbenchAvailability.NeedsLogin;
+                detail = "Claude Desktop 网关认证失败（HTTP 401），请在 CC Switch 更新当前网关的凭据后刷新本机 Agent";
+            }
             catch (Exception Error) when (!Cancellation.IsCancellationRequested)
             {
                 detail += " · 模型目录查询失败，显示本机配置 · " + Error.Message;
@@ -123,7 +129,7 @@ public sealed class ClaudeWorkbenchProvider : IWorkbenchProvider
             if (Info.Environment.TryGetValue("ANTHROPIC_AUTH_TOKEN", out string? Bearer)) Request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", Bearer);
             else Request.Headers.Add("x-api-key", Info.Environment["ANTHROPIC_API_KEY"]);
             using var Response = await ModelHttp.SendAsync(Request, HttpCompletionOption.ResponseHeadersRead, Cancellation).ConfigureAwait(false);
-            if (!Response.IsSuccessStatusCode) throw new HttpRequestException("HTTP " + (int)Response.StatusCode);
+            if (!Response.IsSuccessStatusCode) throw new HttpRequestException("HTTP " + (int)Response.StatusCode, null, Response.StatusCode);
             using var Document = await JsonDocument.ParseAsync(await Response.Content.ReadAsStreamAsync(Cancellation).ConfigureAwait(false), cancellationToken: Cancellation).ConfigureAwait(false);
             var Page = Document.RootElement;
             foreach (var Entry in Page.GetProperty("data").EnumerateArray())

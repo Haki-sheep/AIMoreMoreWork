@@ -522,16 +522,25 @@ internal static partial class WorkbenchTests
             Target.ModelList.Contains(Target.DefaultModel, StringComparer.Ordinal), "V2 review Claude HTTP 503 uses local model fallback");
         Check(Target.ThinkingList.Count == 0 && (Target.ModelThinkingDict is null || Target.ModelThinkingDict.Values.All(Efforts => Efforts.Count == 0)) &&
             Target.DefaultThinking is null && !Target.Capabilities.SupportsThinking, "V2 review Claude model directory fallback reports automatic effort only");
+
+        Transport.StatusCode = HttpStatusCode.Unauthorized;
+        var Unauthorized = (await Provider.ProbeTargetsAsync(new ManagerSettings(), CancellationToken.None)).Single();
+        Check(Transport.RequestCount == 2 && Unauthorized.Availability == eWorkbenchAvailability.NeedsLogin &&
+            Unauthorized.StatusDetail.Contains("HTTP 401", StringComparison.Ordinal) && Unauthorized.StatusDetail.Contains("CC Switch", StringComparison.Ordinal),
+            "V2 review Claude HTTP 401 asks for updated gateway credentials");
+        Check(!Unauthorized.Capabilities.SupportsModelSelection && !Unauthorized.Capabilities.SupportsApprovals &&
+            Unauthorized.Capabilities.SupportsLaunchDesktop, "V2 review Claude authorization failure leaves the desktop entry accessible");
     }
 
     private sealed class ClaudeCatalogFailure : HttpMessageHandler
     {
+        public HttpStatusCode StatusCode { get; set; } = HttpStatusCode.ServiceUnavailable;
         public int RequestCount { get; private set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage Request, CancellationToken Cancellation)
         {
             RequestCount++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+            return Task.FromResult(new HttpResponseMessage(StatusCode));
         }
     }
 
