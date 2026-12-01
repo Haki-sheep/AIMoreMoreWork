@@ -66,7 +66,7 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
     /// <summary> 侧栏品牌图 由本控件释放 </summary>
     private Bitmap BrandImage;
     /// <summary> 应用全局背景 由导航壳释放 </summary>
-    private readonly Bitmap BackgroundArtwork = AppArtwork.CreateBackground();
+    private Bitmap? BackgroundArtwork;
     /// <summary> 按窗口尺寸和主题缓存的全局背景 </summary>
     private Bitmap? BackgroundCache;
     /// <summary> 侧栏底部工作台入口 </summary>
@@ -164,6 +164,7 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
     private void EnsureBackground()
     {
         if (BackgroundCache is not null && BackgroundCache.Size == ClientSize) return;
+        BackgroundArtwork ??= AppArtwork.CreateBackground();
         BackgroundCache?.Dispose();
         BackgroundCache = new Bitmap(Width, Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using var Canvas = Graphics.FromImage(BackgroundCache);
@@ -278,13 +279,26 @@ public sealed class ThemeTabControl : UserControl, IThemedControl
         return base.ProcessCmdKey(ref Message, KeyData);
     }
 
+    protected override void OnVisibleChanged(EventArgs Event)
+    {
+        base.OnVisibleChanged(Event);
+        if (!Visible) ReleaseBackground();
+    }
+
+    private void ReleaseBackground()
+    {
+        BackgroundCache?.Dispose();
+        BackgroundCache = null;
+        BackgroundArtwork?.Dispose();
+        BackgroundArtwork = null;
+    }
+
     protected override void Dispose(bool Disposing)
     {
         if (Disposing)
         {
             BrandImage.Dispose();
-            BackgroundArtwork.Dispose();
-            BackgroundCache?.Dispose();
+            ReleaseBackground();
         }
         base.Dispose(Disposing);
     }
