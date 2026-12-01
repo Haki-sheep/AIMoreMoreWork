@@ -50,7 +50,7 @@ public sealed partial class WorkbenchGatewayServer
         lock (SeatGate)
         {
             Seat = RequireSeat(SeatId);
-            root = RequireWorkspace(Seat.WorkspaceId).RootPath;
+            root = SeatWorkingDirectory(Seat);
         }
         string? generatedRoot = GetGeneratedImageRoot(Seat);
         if (ItemId is not null)

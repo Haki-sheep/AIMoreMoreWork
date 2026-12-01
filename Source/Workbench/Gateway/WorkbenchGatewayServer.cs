@@ -393,6 +393,12 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
             case ["workspaces", "pick-folder"] when Method == "POST":
                 Result = await PickFolderAsync(Cancellation).ConfigureAwait(false);
                 break;
+            case ["workspaces", var WorkspaceId] when Method == "PATCH":
+                var WorkspacePatch = await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false);
+                await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
+                try { Result = await UpdateWorkspaceAsync(WorkspaceId, WorkspacePatch, Cancellation).ConfigureAwait(false); }
+                finally { FormationGate.Release(); }
+                break;
             case ["workspaces", var WorkspaceId] when Method == "DELETE":
                 await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
                 try { DeleteWorkspace(WorkspaceId); }
@@ -400,7 +406,10 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 Result = null;
                 break;
             case ["groups"] when Method == "POST":
-                Result = await CreateGroupAsync(await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false), Cancellation).ConfigureAwait(false);
+                var GroupBody = await ReadBodyAsync(Context.Request, Cancellation).ConfigureAwait(false);
+                await FormationGate.WaitAsync(Cancellation).ConfigureAwait(false);
+                try { Result = await CreateGroupAsync(GroupBody, Cancellation).ConfigureAwait(false); }
+                finally { FormationGate.Release(); }
                 status = 201;
                 break;
             case ["groups", var GroupId] when Method == "PATCH":
@@ -423,7 +432,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 var ContextSeat = RequireSeat(SeatId);
                 var ContextUsage = ContextSeat.ExternalSessionId is not { Length: > 0 } ? null :
                     await RequireProvider(ContextSeat.Provider).ReadContextDetailsAsync(LoadSettings(), ContextSeat,
-                        RequireWorkspace(ContextSeat.WorkspaceId).RootPath, Cancellation).ConfigureAwait(false);
+                        SeatWorkingDirectory(ContextSeat), Cancellation).ConfigureAwait(false);
                 if (!SameNativeBinding(RequireSeat(SeatId), ContextSeat)) throw Conflict("会话绑定已改变 请刷新上下文");
                 Result = new { usage = ContextUsage };
                 break;
@@ -784,17 +793,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         string Title = OptionalText(Body, "name")?.Trim() ?? new DirectoryInfo(Root).Name;
         Required(Title, "name");
         var Now = DateTimeOffset.UtcNow;
-        var Workspace = new WorkbenchWorkspace(NewId(), Title, Root, false, null, Now, Now);
-        if (Git is WorkbenchGitService GitService)
-        {
-            var Repository = await GitService.ProbeRepositoryAsync(Root, Cancellation).ConfigureAwait(false);
-            Workspace = Workspace with { IsGitRepository = Repository.IsGitRepository, DefaultBranch = Repository.DefaultBranch };
-        }
-        else
-        {
-            var Status = await Git.GetStatusAsync(Workspace, Cancellation).ConfigureAwait(false);
-            Workspace = Workspace with { IsGitRepository = Status.IsGitRepository, DefaultBranch = Status.IsGitRepository ? Status.Branch : null };
-        }
+        var Workspace = await ProbeWorkspaceGitAsync(new(NewId(), Title, Root, false, null, Now, Now), Cancellation).ConfigureAwait(false);
         WorkbenchWorkspace Saved;
         lock (SeatGate) Saved = Store.SaveWorkspace(Workspace);
         ImportRelaySessions();
@@ -818,6 +817,13 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
     private async Task<object> CreateGroupAsync(JsonElement Body, CancellationToken Cancellation)
     {
         var Workspace = RequireWorkspace(RequiredText(Body, "workspaceId"));
+        string Cwd = Workspace.RootPath;
+        if (OptionalText(Body, "rootPath") is { } RequestedRoot)
+        {
+            string Root = WorkspacePath(RequestedRoot);
+            Cwd = Workspace.Roots.FirstOrDefault(Item => SameWorkspacePath(Item, Root)) ?? throw BadRequest("所选目录不在项目的源文件夹中");
+        }
+        if (!Directory.Exists(Cwd)) throw BadRequest("所选源文件夹当前不可用");
         var eKind = EnumValue<eWorkbenchGroupKind>(OptionalText(Body, "kind") ?? "single", "kind");
         if (eKind != eWorkbenchGroupKind.Single) throw BadRequest("此入口仅创建单会话组");
         var eProvider = EnumValue<eWorkbenchProviderKind>(RequiredText(Body, "provider"), "provider");
@@ -834,14 +840,14 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         var Group = new WorkbenchThreadGroup(NewId(), Workspace.Id, eKind, Title, null, false, Now, Now);
         var Seat = new WorkbenchSeatSession(NewId(), Group.Id, Workspace.Id, eProvider, InstanceId, ExternalId, Title,
             OptionalText(Body, "model") ?? "", OptionalText(Body, "thinking") ?? "",
-            ExternalId is null ? eWorkbenchSeatOwner.Workbench : eWorkbenchSeatOwner.External, null, false, 0, Now, Now, ePermissionMode);
+            ExternalId is null ? eWorkbenchSeatOwner.Workbench : eWorkbenchSeatOwner.External, null, false, 0, Now, Now, ePermissionMode, WorkingDirectory: Cwd);
         var ItemList = new List<WorkbenchTranscriptItem>();
         if (ExternalId is not null)
         {
             var Settings = LoadSettings();
             var SessionList = await Provider.ListExternalSessionsAsync(Settings, InstanceId, null, Cancellation).ConfigureAwait(false);
             var Session = SessionList.Find(Candidate => Candidate.ExternalSessionId == ExternalId) ?? throw NotFound("找不到待挂载的外部会话 " + ExternalId);
-            CheckSessionCwd(Session, Workspace.RootPath);
+            CheckSessionCwd(Session, Cwd);
             ItemList = await Provider.LoadHistoryAsync(Settings, Seat, Cancellation).ConfigureAwait(false);
         }
         else if (!deferNativeSession && Provider.SupportsEagerSessionCreation && Target?.Availability == eWorkbenchAvailability.Ready)
@@ -1039,7 +1045,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
 
         async Task<MessageResponse> PrepareMessageAsync(WorkbenchSeatSession Prepared)
         {
-            string Cwd = RequireWorkspace(Prepared.WorkspaceId).RootPath;
+            string Cwd = SeatWorkingDirectory(Prepared);
             var Request = new WorkbenchSendRequest(SeatId, RequestId, Prompt, Model ?? Prepared.Model,
                 Thinking ?? (Model is not null && !Model.Equals(Prepared.Model, StringComparison.OrdinalIgnoreCase) ? "" : Prepared.Thinking), Cwd)
                 { Attachments = ResolveAttachments(SeatId, AttachmentIdList), PermissionMode = ePermission };
@@ -1117,6 +1123,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 throw new ApiError(409, "user_input_pending", "请先回答或跳过 Agent 的提问");
             if (!SameNativeBinding(Seat, Prepared)) throw Conflict("席位的原生会话已变化 请重新发送");
             if (Seat.PermissionMode != Prepared.PermissionMode) throw Conflict("席位的访问权限已变化 请重新发送");
+            if (!SameWorkspacePath(Request.Cwd, SeatWorkingDirectory(Seat))) throw Conflict("席位的工作目录已变化 请重新发送");
             RequireCursorPermission(Seat, Seat.ExternalSessionId, Request.PermissionMode, IncludePending: true);
             if (!string.IsNullOrWhiteSpace(Seat.ExternalSessionId))
             {

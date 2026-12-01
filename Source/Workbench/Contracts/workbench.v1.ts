@@ -81,10 +81,18 @@ export interface WorkbenchWorkspace {
   id: string;
   name: string;
   rootPath: string;
+  rootPaths?: string[] | null;
+  pinned?: boolean;
   isGitRepository: boolean;
   defaultBranch?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkbenchWorkspaceUpdate {
+  name?: string;
+  rootPaths?: string[];
+  pinned?: boolean;
 }
 
 export interface WorkbenchThreadGroup {
@@ -113,6 +121,7 @@ export interface WorkbenchSeatSession {
   permissionMode?: WorkbenchPermissionMode;
   running: boolean;
   activeTurnId?: string | null;
+  workingDirectory?: string | null;
   lastSeq: number;
   createdAt: string;
   updatedAt: string;
@@ -504,6 +513,7 @@ export interface WorkbenchBootstrapResponse {
 
 export interface WorkbenchCreateGroupRequest {
   workspaceId: string;
+  rootPath?: string;
   kind?: WorkbenchGroupKind;
   title?: string;
   provider: WorkbenchProviderKind;

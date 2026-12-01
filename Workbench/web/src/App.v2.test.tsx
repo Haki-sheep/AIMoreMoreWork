@@ -2030,6 +2030,49 @@ it('lists recent sessions newest first with their project when the recent filter
   expect(sidebar().queryByText(group.title)).toBeNull()
 })
 
+it('edits project folders and exposes pin, archive, and remove through the project menu', async () => {
+  const secondPath = 'D:\\Shared'
+  const thirdPath = 'D:\\More'
+  let project = { ...workspace, rootPaths: [workspace.rootPath, secondPath], pinned: false }
+  const updateWorkspace = vi.fn<WorkbenchApi['updateWorkspace']>(async (_, patch) => {
+    project = { ...project, ...patch, rootPath: patch.rootPaths?.[0] ?? project.rootPath }
+    return project
+  })
+  const archiveGroup = vi.fn<WorkbenchApi['archiveGroup']>(async (_, archived) => ({ ...group, archived }))
+  const workbench = openWorkbench({ ...bootstrap, workspaces: [project] }, {
+    updateWorkspace, archiveGroup, bootstrap: async () => ({ ...bootstrap, workspaces: [project] }),
+  })
+  render(<App workbench={workbench} />)
+  const openActions = () => fireEvent.click(sidebar().getByRole('button', { name: '项目操作 ' + project.name }))
+  openActions()
+  fireEvent.click(screen.getByRole('button', { name: '置顶' }))
+  await waitFor(() => expect(workbench.store.getState().workspaces[0].pinned).toBe(true))
+  openActions()
+  expect(screen.getByRole('button', { name: '取消置顶' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: '分区' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+
+  const edit = within(screen.getByRole('dialog', { name: '编辑项目' }))
+  fireEvent.change(edit.getByRole('textbox', { name: '项目名称' }), { target: { value: 'New project name' } })
+  fireEvent.click(edit.getByRole('button', { name: '手动添加路径' }))
+  fireEvent.change(edit.getByRole('textbox', { name: '目录路径' }), { target: { value: secondPath + '\n' + thirdPath } })
+  fireEvent.click(edit.getByRole('button', { name: '添加路径' }))
+  fireEvent.click(edit.getByRole('button', { name: '设为主要目录 ' + thirdPath }))
+  fireEvent.click(edit.getByRole('button', { name: '移除路径 ' + workspace.rootPath }))
+  fireEvent.click(edit.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '编辑项目' })).toBeNull())
+  expect(updateWorkspace).toHaveBeenLastCalledWith(workspace.id, { name: 'New project name', rootPaths: [thirdPath, secondPath] })
+  expect(workbench.store.getState().seatId).toBe(seat.id)
+  openActions()
+  fireEvent.click(screen.getByRole('button', { name: '归档聊天' }))
+  fireEvent.click(within(screen.getByRole('dialog', { name: '归档项目聊天' })).getByRole('button', { name: '归档' }))
+  await waitFor(() => expect(workbench.store.getState().groups[0].archived).toBe(true))
+  expect(archiveGroup).toHaveBeenCalledWith(group.id, true)
+  openActions()
+  fireEvent.click(screen.getByRole('button', { name: '移除项目' }))
+  expect(screen.getByRole('dialog', { name: '移除工作区' })).toBeTruthy()
+})
+
 it('shows an update only when available and reports download progress after confirmation', () => {
   window.__WORKBENCH_CONFIG__ = { titleBar: 'custom' }
   const host = new EventTarget()

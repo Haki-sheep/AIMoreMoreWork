@@ -151,7 +151,13 @@ public sealed record WorkbenchWorkspace(
     bool IsGitRepository,
     string? DefaultBranch,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt,
+    List<string>? RootPaths = null,
+    bool Pinned = false)
+{
+    [JsonIgnore]
+    internal IReadOnlyList<string> Roots => RootPaths ?? [RootPath];
+}
 
 public sealed record WorkbenchThreadGroup(
     string Id,
@@ -180,7 +186,8 @@ public sealed record WorkbenchSeatSession(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     eWorkbenchPermissionMode? PermissionMode = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ActiveTurnId = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? ActiveTurnId = null,
+    string? WorkingDirectory = null)
 {
     internal bool? FormationTitleCustomized { get; init; }
 }

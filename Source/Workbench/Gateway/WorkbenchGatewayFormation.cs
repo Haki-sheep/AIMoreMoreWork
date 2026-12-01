@@ -153,11 +153,13 @@ public sealed partial class WorkbenchGatewayServer
         RequireWritableFormation(Run);
         WorkbenchThreadGroup Group;
         List<FormationSeatPlan> PlanList;
+        string Cwd;
         lock (SeatGate)
         {
             var ExistingGroup = FindFormationGroup(Run.Id);
             var Workspace = RequireWorkspace(ExistingGroup?.WorkspaceId ?? WorkspaceId);
-            CheckFormationWorkspace(Run, Workspace.RootPath);
+            Cwd = ExistingGroup is null ? Workspace.RootPath : FormationWorkingDirectory(ExistingGroup, Workspace);
+            CheckFormationWorkspace(Run, Cwd);
             var Now = DateTimeOffset.UtcNow;
             Group = ExistingGroup ?? new(NewId(), Workspace.Id, eWorkbenchGroupKind.Formation, Run.Theme, Run.Id, false, Now, Now);
             var PreviousDict = Store.ListSeats(Group.Id).Where(Seat => Seat.FormationMemberId is not null)
@@ -166,7 +168,7 @@ public sealed partial class WorkbenchGatewayServer
             {
                 var Previous = PreviousDict.GetValueOrDefault(Member.Id);
                 var Seat = ProjectMember(Previous ?? new(NewId(), Group.Id, Group.WorkspaceId, eWorkbenchProviderKind.Codex, "", null, "", "", "",
-                    eWorkbenchSeatOwner.Formation, Member.Id, false, 0, Now, Now), Member);
+                    eWorkbenchSeatOwner.Formation, Member.Id, false, 0, Now, Now, WorkingDirectory: Cwd), Member);
                 bool rebound = Previous is not null && !SameNativeBinding(Previous, Seat);
                 bool running = Previous is not null && (Previous.Running || TurnDict.ContainsKey(Previous.Id));
                 if (rebound && running) throw Conflict("统筹或成员正在运行 请等待本轮结束后同步新绑定");
@@ -193,7 +195,11 @@ public sealed partial class WorkbenchGatewayServer
             RequireWritableFormation(Current);
             lock (SeatGate)
             {
-                CheckFormationWorkspace(Current!, RequireWorkspace(Group.WorkspaceId).RootPath);
+                var Workspace = RequireWorkspace(Group.WorkspaceId);
+                var Existing = FindFormationGroup(Run.Id);
+                string Directory = Existing is null ? Workspace.RootPath : FormationWorkingDirectory(Existing, Workspace);
+                if (!SameWorkspacePath(Cwd, Directory)) throw Conflict("编队工作目录已变化，请重新挂载");
+                CheckFormationWorkspace(Current!, Directory);
                 if ((MemberId is null && Current!.MemberList.Count != PlanList.Count) || PlanList.Any(Plan =>
                     Current!.MemberList.Find(Member => Member.Id == Plan.Seat.FormationMemberId) is not { } Member || ProjectMember(Plan.Seat, Member) != Plan.Seat))
                     throw Conflict("原生编队席位已变化 请重新挂载或发送");
@@ -211,6 +217,9 @@ public sealed partial class WorkbenchGatewayServer
             }
         }, Cancellation).ConfigureAwait(false);
     }
+
+    private string FormationWorkingDirectory(WorkbenchThreadGroup Group, WorkbenchWorkspace Workspace) =>
+        Store.ListSeats(Group.Id).FirstOrDefault()?.WorkingDirectory ?? Workspace.RootPath;
 
     private static WorkbenchSeatSession ProjectMember(WorkbenchSeatSession Seat, FormationMember Member)
     {

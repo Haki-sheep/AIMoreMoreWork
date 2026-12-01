@@ -442,8 +442,8 @@ export function createWorkbench(providedApi?: WorkbenchApi, socketUrl = () => we
         legacyPermissions: { ...state.legacyPermissions, [seatId]: state.preferences.defaultPermissionMode },
       })
     },
-    saveWorkspace(workspace: WorkbenchWorkspace) {
-      patchTopology({ workspaces: upsert(store.getState().workspaces, workspace) }, workspace.id)
+    saveWorkspace(workspace: WorkbenchWorkspace, select = true) {
+      patchTopology({ workspaces: upsert(store.getState().workspaces, workspace) }, select ? workspace.id : undefined)
     },
     saveSession(group: WorkbenchThreadGroup, seat: WorkbenchSeatSession, select = true) {
       const state = store.getState()

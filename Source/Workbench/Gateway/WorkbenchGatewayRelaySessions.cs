@@ -57,11 +57,17 @@ public sealed partial class WorkbenchGatewayServer
                     if (BindingHashList.Contains(Binding) || Store is WorkbenchSessionStore Db &&
                         Db.NativeSessionDeleted(eProvider, Channel.WorkerInstance.Id, Channel.WorkerThreadId)) continue;
                     var Workspace = Channel.WorkingDirectory.Length == 0 ? null : WorkspaceList.Find(Item =>
-                        ManagerPaths.Same(Item.RootPath, Channel.WorkingDirectory));
+                        SameWorkspacePath(Item.RootPath, Channel.WorkingDirectory)) ?? WorkspaceList.Find(Item =>
+                        Item.Roots.Any(Root => SameWorkspacePath(Root, Channel.WorkingDirectory)));
+                    string? Cwd = EmptyAsNull(Channel.WorkingDirectory);
                     if (Channel.WorkingDirectory.Length == 0 && Channel.MainThreadId.Length != 0)
                     {
                         var Parent = SeatList.Find(Seat => Seat.InstanceId == Channel.MainInstance.Id && Seat.ExternalSessionId == Channel.MainThreadId);
-                        if (Parent is not null) Workspace = WorkspaceList.Find(Item => Item.Id == Parent.WorkspaceId);
+                        if (Parent is not null)
+                        {
+                            Workspace = WorkspaceList.Find(Item => Item.Id == Parent.WorkspaceId);
+                            Cwd = Parent.WorkingDirectory;
+                        }
                     }
                     if (Workspace is null) continue;
                     string title = Channel.CreateTitle;
@@ -69,7 +75,7 @@ public sealed partial class WorkbenchGatewayServer
                     var Group = new WorkbenchThreadGroup(NewId(), Workspace.Id, eWorkbenchGroupKind.Single, title, null, false, TaskItem.CreatedAt, Now);
                     var SeatItem = new WorkbenchSeatSession(NewId(), Group.Id, Workspace.Id, eProvider, Channel.WorkerInstance.Id,
                         Channel.WorkerThreadId, title, Channel.WorkerModel, Channel.WorkerThinking, eWorkbenchSeatOwner.External, null,
-                        false, 0, TaskItem.CreatedAt, Now);
+                        false, 0, TaskItem.CreatedAt, Now, WorkingDirectory: Cwd ?? Workspace.RootPath);
                     Store.SaveGroup(Group);
                     SeatList.Add(Store.SaveSeat(SeatItem));
                     BindingHashList.Add(Binding);

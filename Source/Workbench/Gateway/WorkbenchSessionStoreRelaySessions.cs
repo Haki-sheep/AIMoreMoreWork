@@ -47,7 +47,7 @@ public sealed partial class WorkbenchSessionStore
                 var Seat = Deserialize<WorkbenchSeatSession>(Reader.GetString(0));
                 var Workspace = Deserialize<WorkbenchWorkspace>(Reader.GetString(1));
                 SessionList.Add(new(Seat.ExternalSessionId ?? "", Seat.ExternalSessionId == Title ? Seat.Title : Title,
-                    Workspace.RootPath, Seat.Model, Seat.Thinking));
+                    Seat.WorkingDirectory ?? Workspace.RootPath, Seat.Model, Seat.Thinking));
             }
             return SessionList;
         }

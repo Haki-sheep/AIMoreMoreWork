@@ -4,10 +4,10 @@ import { useStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import {
   Archive, ChevronDown, Folder, FolderOpen, FolderPlus, MessagesSquare,
-  Moon, Network, PanelLeftClose, Pause, Pencil, Play, Plus, Radio, RefreshCw, Search, Settings, Sparkles, Sun, Trash2,
+  Moon, Network, PanelLeftClose, Pause, Pencil, Pin, Play, Plus, Radio, RefreshCw, Search, Settings, Sparkles, Sun, Trash2,
 } from 'lucide-react'
 import type {
-  WorkbenchAgentTarget, WorkbenchExternalSession, WorkbenchSeatSession, WorkbenchThreadGroup,
+  WorkbenchAgentTarget, WorkbenchExternalSession, WorkbenchSeatSession, WorkbenchThreadGroup, WorkbenchWorkspace,
 } from '../../../../Source/Workbench/Contracts/workbench.v1'
 import type { Workbench } from '../store/workbenchStore'
 import { errorText } from '../lib/api'
@@ -16,6 +16,8 @@ import { relativeTime } from '../lib/time'
 import { shortcutTitle } from '../lib/shortcuts'
 import { AgentStatusRow, agentStatusLabels } from './AgentStatusRow'
 import { AppUpdate } from './AppUpdate'
+import { WorkspaceActions } from './WorkspaceActions'
+import { EditWorkspace } from './WorkspaceDialogs'
 import { FormationDialog } from './FormationDialog'
 import { formationRoles } from './FormationSeats'
 import { AgentMark, BrandMark, Dialog, ErrorLine, IconButton, seatTarget } from './ui'
@@ -28,6 +30,7 @@ type Filter = keyof typeof filters
 
 type EditTarget = { kind: 'workspace' | 'group' | 'seat'; id: string; title: string }
 type Modal = { type: 'workspace' } | { type: 'session'; workspaceId?: string } | { type: 'formation' }
+  | { type: 'workspace-edit' | 'workspace-archive'; workspaceId: string }
   | { type: 'rename' | 'delete'; entry: EditTarget }
 
 export function Sidebar({ workbench, visible, width, hide, modal, setModal, theme, toggleTheme, openSettings, addWorkspace, pickingFolder, shortcuts }: {
@@ -51,6 +54,8 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
   const workspace = workspaces.find((entry) => entry.id === workspaceId)
   const sessionWorkspace = modal?.type === 'session' && modal.workspaceId
     ? workspaces.find((entry) => entry.id === modal.workspaceId) : workspace
+  const editedWorkspace = modal?.type === 'workspace-edit' || modal?.type === 'workspace-archive'
+    ? workspaces.find((entry) => entry.id === modal.workspaceId) : undefined
   const close = () => setModal(null)
   const readyCount = targets.filter((entry) => entry.availability === 'ready').length
   const search = query.trim().toLocaleLowerCase()
@@ -180,7 +185,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
     }
   }
 
-  const projects = workspaces.map((project) => ({
+  const projects = [...workspaces].sort((left, right) => Number(!!right.pinned) - Number(!!left.pinned)).map((project) => ({
     project, rows: groups.filter((group) => !group.archived && group.workspaceId === project.id)
       .map((group) => ({ group, members: visibleMembers(group, project.name) }))
       .filter(({ group, members }) => members.length || (filter === 'all' && !membersByGroup.has(group.id) && matches(group.title))),
@@ -224,6 +229,7 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
             <details className="project-tree" open>
               <summary className={`tree-row project-heading ${project.id === workspaceId ? 'project-current' : ''}`} title={project.rootPath}>
                 <ChevronDown className="group-chevron" size={13} /><Folder size={16} /><span className="truncate">{project.name}</span>
+                {project.pinned && <Pin className="workspace-pinned" size={11} aria-label="已置顶" />}
               </summary>
               <div className="project-sessions">
                 {rows.map(({ group, members }) => groupRow(group, members))}
@@ -231,6 +237,11 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
               </div>
             </details>
             <div className="tree-actions branch-actions">
+              <WorkspaceActions name={project.name} pinned={!!project.pinned} hasChats={groups.some((group) => group.workspaceId === project.id && !group.archived)}
+                pin={() => void mutate(project.id, async () => workbench.saveWorkspace(await workbench.api.updateWorkspace(project.id, { pinned: !project.pinned }), false))}
+                edit={() => setModal({ type: 'workspace-edit', workspaceId: project.id })}
+                archive={() => setModal({ type: 'workspace-archive', workspaceId: project.id })}
+                remove={() => setModal({ type: 'delete', entry: { kind: 'workspace', id: project.id, title: project.name } })} />
               <IconButton label={`在 ${project.name} 新建会话`} disabled={!targets.length} onClick={() => setModal({ type: 'session', workspaceId: project.id })}><Plus size={15} /></IconButton>
               <IconButton label={`移除工作区 ${project.name}`} onClick={() => setModal({ type: 'delete', entry: { kind: 'workspace', id: project.id, title: project.name } })}><Trash2 size={13} /></IconButton>
             </div>
@@ -258,6 +269,18 @@ export function Sidebar({ workbench, visible, width, hide, modal, setModal, them
     {modal?.type === 'workspace' && <WorkspaceDialog workbench={workbench} close={close} />}
     {modal?.type === 'session' && sessionWorkspace && <NewSession workbench={workbench} workspace={sessionWorkspace} targets={targets} close={close} />}
     {modal?.type === 'formation' && <FormationDialog workbench={workbench} workspaceId={workspaceId} workspaces={workspaces} targets={targets} close={close} />}
+    {modal?.type === 'workspace-edit' && editedWorkspace && <EditWorkspace workbench={workbench} project={editedWorkspace} close={close}
+      remove={() => setModal({ type: 'delete', entry: { kind: 'workspace', id: editedWorkspace.id, title: editedWorkspace.name } })} />}
+    {modal?.type === 'workspace-archive' && editedWorkspace && <MutationDialog title="归档项目聊天" close={close} submitLabel="归档" action={async () => {
+      const chats = workbench.store.getState().groups.filter((group) => group.workspaceId === editedWorkspace.id && !group.archived)
+      let archived = 0
+      for (const chat of chats) {
+        await workbench.archiveGroup(chat.id, true)
+        const current = workbench.store.getState()
+        if (current.groups.some((group) => group.id === chat.id && group.archived) && !current.archivingGroupIds.includes(chat.id)) archived++
+      }
+      if (archived !== chats.length) throw new Error(`已归档 ${archived} 个，${chats.length - archived} 个未完成`)
+    }}><p>归档「{editedWorkspace.name}」中的所有聊天，可以在「已归档的聊天」中查看和恢复</p></MutationDialog>}
     {modal && 'entry' in modal && <EditDialog workbench={workbench} modal={modal} close={close} />}
   </>
 }
@@ -332,8 +355,10 @@ function MutationDialog({ title, close, action, children, danger = false, disabl
 }
 
 function NewSession({ workbench, workspace, targets, close }: {
-  workbench: Workbench; workspace: { id: string; rootPath: string }; targets: WorkbenchAgentTarget[]; close: () => void
+  workbench: Workbench; workspace: WorkbenchWorkspace; targets: WorkbenchAgentTarget[]; close: () => void
 }) {
+  const paths = workspace.rootPaths ?? [workspace.rootPath]
+  const [rootPath, setRootPath] = useState(workspace.rootPath)
   const [targetKey, setTargetKey] = useState(targets.find((entry) => entry.availability === 'ready')?.key ?? targets[0]?.key ?? '')
   const [attach, setAttach] = useState(false)
   const [externalId, setExternalId] = useState('')
@@ -349,12 +374,12 @@ function NewSession({ workbench, workspace, targets, close }: {
     setExternalId('')
     setSessionError('')
     setLoadingSessions(true)
-    workbench.api.externalSessions(target, workspace.rootPath)
+    workbench.api.externalSessions(target, rootPath)
       .then((entries) => { if (live) setSessions(entries) })
       .catch((error: unknown) => { if (live) setSessionError(errorText(error)) })
       .finally(() => { if (live) setLoadingSessions(false) })
     return () => { live = false }
-  }, [attach, target?.key, workbench, workspace.rootPath])
+  }, [attach, target?.key, workbench, rootPath])
 
   return <MutationDialog title="新建会话" close={close}
     submitLabel={attach ? '挂载会话' : '创建会话'} disabled={!target || target.availability !== 'ready' || (attach && (!externalId || loadingSessions))}
@@ -362,7 +387,8 @@ function NewSession({ workbench, workspace, targets, close }: {
       if (!target) return
       const title = String(form.get('title')).trim() || undefined
       const result = await workbench.api.createGroup({ workspaceId: workspace.id, kind: 'single', title,
-        provider: target.provider, instanceId: target.instanceId, ...(attach ? { externalSessionId: externalId } : { deferNativeSession: true }) })
+        provider: target.provider, instanceId: target.instanceId, ...(paths.length > 1 && { rootPath }),
+        ...(attach ? { externalSessionId: externalId } : { deferNativeSession: true }) })
       workbench.saveSession(result.group, result.seat)
       if (!attach) {
         workbench.editDraft(result.seat.id, (draft) => ({ ...draft, prompt: result.seat.title }))
@@ -370,7 +396,9 @@ function NewSession({ workbench, workspace, targets, close }: {
           ...(result.seat.permissionMode ? { permissionMode: result.seat.permissionMode } : {}) }, target.capabilities.supportsSteer === true)
       }
     }}>
-    <div className="dialog-context"><Folder size={15} /><span className="truncate" title={workspace.rootPath}>{workspace.rootPath}</span></div>
+    {paths.length > 1 ? <label>工作目录<select value={rootPath} onChange={(event) => { setRootPath(event.target.value); setExternalId(''); setSessions([]) }}>
+      {paths.map((path) => <option key={path} value={path}>{path}</option>)}
+    </select></label> : <div className="dialog-context"><Folder size={15} /><span className="truncate" title={workspace.rootPath}>{workspace.rootPath}</span></div>}
     <label><span className="avatar-field"><AgentMark target={target} />Agent</span><select value={targetKey} onChange={(event) => { setTargetKey(event.target.value); setExternalId(''); setSessions([]); setAttach(false) }}>
       {targets.map((entry) => <option value={entry.key} key={entry.key}>{entry.displayName}{entry.availability === 'ready' ? '' : `（${agentStatusLabels[entry.availability]}）`}</option>)}
     </select></label>

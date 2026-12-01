@@ -12,10 +12,11 @@ public sealed partial class WorkbenchGatewayServer
         Deadline.CancelAfter(TimeSpan.FromSeconds(4));
         try
         {
-            var Session = await Provider.MaterializeSessionAsync(LoadSettings(), Seat.InstanceId, Seat.Title, Workspace.RootPath,
+            string Cwd = Seat.WorkingDirectory ?? Workspace.RootPath;
+            var Session = await Provider.MaterializeSessionAsync(LoadSettings(), Seat.InstanceId, Seat.Title, Cwd,
                 Seat.Model, Seat.Thinking, Deadline.Token).ConfigureAwait(false);
             if (Session is null) return Seat;
-            CheckSessionCwd(Session, Workspace.RootPath, RequireKnown: true);
+            CheckSessionCwd(Session, Cwd, RequireKnown: true);
             return Seat with { ExternalSessionId = Session.ExternalSessionId };
         }
         catch (Exception Error) when (!Cancellation.IsCancellationRequested)
