@@ -230,6 +230,7 @@ public sealed partial class WorkbenchGatewayServer
         var eProvider = FormationProvider(Member.InstanceId) ?? eWorkbenchProviderKind.Codex;
         string? externalId = EmptyAsNull(Member.SessionId);
         string defaultTitle = FormationStore.RoleName(Member.Role) + " · " + Member.DisplayName;
+        string Directory = SeatProviders.For(Member.InstanceId).UsesCwd ? Member.Cwd : Member.Project;
         bool sameBinding = Seat.FormationMemberId == Member.Id && Seat.Provider == eProvider &&
             Seat.InstanceId == Member.InstanceId && Seat.ExternalSessionId == externalId;
         bool customized = sameBinding && Seat.Title.Length != 0 && (Seat.FormationTitleCustomized ?? Seat.Title != defaultTitle);
@@ -238,6 +239,8 @@ public sealed partial class WorkbenchGatewayServer
             Provider = eProvider, InstanceId = Member.InstanceId, ExternalSessionId = externalId,
             Title = customized ? Seat.Title : defaultTitle, Model = Member.Model, Thinking = Member.Effort,
             FormationTitleCustomized = customized,
+            NativeFormationSeat = Member.DispatchMode == eFormationDispatchMode.Native,
+            WorkingDirectory = Path.IsPathFullyQualified(Directory) ? Directory : Seat.WorkingDirectory,
             Owner = Member.Role == eFormationRole.Coordinator ? eWorkbenchSeatOwner.Workbench : eWorkbenchSeatOwner.Formation
         };
     }

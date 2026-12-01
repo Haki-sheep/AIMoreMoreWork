@@ -364,31 +364,33 @@ public sealed partial class FormationService
         finally { RuntimeGate.Release(); }
     }
 
-    internal async Task<string> EnsureWorkbenchCoordinatorAsync(string RunId, string MemberId, string InstanceId,
+    internal async Task<string> EnsureWorkbenchMemberAsync(string RunId, string MemberId, string InstanceId,
         Func<Task<string>> CreateSession, CancellationToken Cancellation)
     {
         await RuntimeGate.WaitAsync(Cancellation).ConfigureAwait(false);
         try
         {
             string Intent = "member_create:" + MemberId;
-            string Existing = Store.Update(Database =>
+            string Existing;
+            lock (Workbench.WorkbenchLeaseRegistry.ReservationGate)
+            Existing = Store.Update(Database =>
             {
                 var Run = FormationStore.RequireRun(Database, RunId);
-                var Member = RequireWorkbenchCoordinator(Run, MemberId, InstanceId);
+                var Member = RequireWorkbenchMember(Run, MemberId, InstanceId);
                 if (Member.SessionId.Length != 0) return Member.SessionId;
-                if (Run.EventList.Any(Event => Event.Kind == Intent)) throw new InvalidOperationException("统筹会话已发起创建 请先核对并绑定原生会话");
-                FormationStore.AddEvent(Run, "workbench", Intent, "工作台开始创建统筹会话");
+                if (Run.EventList.Any(Event => Event.Kind == Intent)) throw new InvalidOperationException("席位会话已发起创建 请先核对并绑定原生会话");
+                FormationStore.AddEvent(Run, "workbench", Intent, "工作台开始创建席位会话");
                 return "";
             });
             if (Existing.Length != 0) return Existing;
 
-            string SessionId = FormationStore.RequireText(await CreateSession().ConfigureAwait(false), "统筹会话 ID", 128);
+            string SessionId = FormationStore.RequireText(await CreateSession().ConfigureAwait(false), "席位会话 ID", 128);
             string Bound = Store.Update(Database =>
             {
                 var Run = FormationStore.RequireRun(Database, RunId);
-                var Member = RequireWorkbenchCoordinator(Run, MemberId, InstanceId);
+                var Member = RequireWorkbenchMember(Run, MemberId, InstanceId);
                 if (Member.SessionId.Length != 0 && Member.SessionId != SessionId)
-                    throw new InvalidOperationException("统筹已绑定其他会话 请重新打开编队");
+                    throw new InvalidOperationException("席位已绑定其他会话 请重新打开编队");
                 Bind(Run, Member, SessionId);
                 FormationStore.AddEvent(Run, "workbench", "member_created", SessionId);
                 return SessionId;
@@ -401,11 +403,21 @@ public sealed partial class FormationService
 
     private static FormationMember RequireWorkbenchCoordinator(FormationRun Run, string MemberId, string InstanceId)
     {
+        var Member = RequireWorkbenchMember(Run, MemberId, InstanceId);
+        if (Member.Role != eFormationRole.Coordinator) throw new InvalidOperationException("当前席位不是统筹");
+        return Member;
+    }
+
+    internal static FormationMember RequireWorkbenchMember(FormationRun Run, string MemberId, string InstanceId)
+    {
         RequireLifecycleEditable(Run);
         if (Run.RemovedFromView || Run.CardDeleted) throw new InvalidOperationException("编队已移除或删除");
         var Member = RequireMember(Run, MemberId);
-        if (Member.Role != eFormationRole.Coordinator || Member.DispatchMode == eFormationDispatchMode.Native || Member.InstanceId != InstanceId)
-            throw new InvalidOperationException("只有当前编队的统筹席位可以创建独立会话");
+        if (Member.DispatchMode == eFormationDispatchMode.Native || Member.InstanceId != InstanceId)
+            throw new InvalidOperationException("此席位不支持独立会话");
+        if (Member.Role != eFormationRole.Coordinator && Run.TaskList.SelectMany(TaskItem => TaskItem.AttemptList)
+            .Any(Attempt => Attempt.MemberId == MemberId && IsReserved(Attempt)))
+            throw new InvalidOperationException("此席位仍有编队轮次执行或待核对");
         return Member;
     }
 

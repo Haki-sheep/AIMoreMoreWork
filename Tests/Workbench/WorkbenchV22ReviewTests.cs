@@ -125,6 +125,39 @@ internal static partial class WorkbenchTests
             ((string?)Instructions.GetValue(Provider.LastRequest))?.Contains(credential) != true, "subsequent messages reuse the external coordinator without resending its credential");
     }
 
+    private static async Task TestFormationInitialMessageAndManualSeatAsync(string Root, Action<bool, string> Check)
+    {
+        var Now = DateTimeOffset.UtcNow;
+        var Settings = new ManagerSettings { InstanceList = [new() { Id = "primary", Name = "测试主实例", HomePath = Root, IsPrimary = true }] };
+        var Formations = new FormationStore(Path.Combine(Root, "manual-formation"));
+        var Formation = new FormationService(Formations, Settings, Catalog: new ReviewCatalog(Root), Conversations: new FormationLifecycleTests.Fake());
+        using var Store = new WorkbenchSessionStore(Path.Combine(Root, "manual-formation.sqlite"));
+        var Workspace = Store.SaveWorkspace(new("manual-formation-ws", "测试工作区", Root, false, null, Now, Now));
+        using var Coordinator = new ReviewProvider(Root, eWorkbenchProviderKind.Claude, ClaudeRelayRunner.InstanceId);
+        using var Executor = new ReviewProvider(Root) { SupportsPermissionMode = true };
+        using var Gateway = new WorkbenchGatewayServer(Store, new WorkbenchLeaseRegistry(), new WorkbenchGitService(),
+            new WorkbenchTerminalService(), [Coordinator, Executor], () => Settings, Formations: Formations, Formation: Formation);
+        await Gateway.StartAsync(CancellationToken.None);
+        using var Http = ReviewHttp(Gateway);
+        var Created = await SendReviewJsonAsync(Http, HttpMethod.Post, "api/v1/formations", new
+        {
+            workspaceId = Workspace.Id, theme = "席位会话",
+            members = new[] { new { role = "coordinator", instanceId = ClaudeRelayRunner.InstanceId }, new { role = "executor", instanceId = "primary" } }
+        }, HttpStatusCode.Created);
+        var FormationInfo = Created.GetProperty("formation");
+        string runId = FormationInfo.GetProperty("runId").GetString()!;
+        var SeatList = Created.GetProperty("seats").EnumerateArray().ToList();
+        string executorId = SeatList.Single(Item => Item.GetProperty("owner").GetString() == "formation").GetProperty("id").GetString()!;
+        string PathValue = $"api/v1/seats/{executorId}";
+        await SendReviewJsonAsync(Http, HttpMethod.Post, PathValue + "/messages",
+            new { clientRequestId = "manual-executor", prompt = "直接发给执行者", permissionMode = "full" }, HttpStatusCode.Accepted);
+        await WaitReviewCompletedAsync(Store, executorId, "manual-executor");
+        var Member = Formations.Get(runId).MemberList.Single(Item => Item.Role == eFormationRole.Executor);
+        Check(Executor.CreateCount == 1 && Executor.LastRequest?.PermissionMode == eWorkbenchPermissionMode.Full &&
+            Member.SessionId == Store.FindSeat(executorId)?.ExternalSessionId &&
+            Store.FindSeat(executorId)?.PermissionMode == eWorkbenchPermissionMode.Full, "manual executor turn binds its session and saves permissions");
+    }
+
     private static async Task TestV22ReviewFormationPreflightAsync(string Root, Action<bool, string> Check)
     {
         string workspace = Directory.CreateDirectory(Path.Combine(Root, "v22-review-registered")).FullName;

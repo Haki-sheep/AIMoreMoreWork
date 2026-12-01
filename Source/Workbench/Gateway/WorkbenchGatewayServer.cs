@@ -1070,9 +1070,14 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
         if (Group.FormationRunId is { } RunId)
         {
             if (FormationLifecycleHashList.Contains(RunId)) throw Conflict("该编队正在处理归档状态");
-            RequireWritableFormation(ReadFormationRun(RunId));
+            var Run = ReadFormationRun(RunId);
+            RequireWritableFormation(Run);
+            if (Seat.FormationMemberId is not { } MemberId) throw Conflict("工作台席位未关联编队成员");
+            try { FormationService.RequireWorkbenchMember(Run!, MemberId, Seat.InstanceId); }
+            catch (InvalidOperationException Error) { throw Conflict(Error.Message); }
         }
-        if (Seat.Owner is eWorkbenchSeatOwner.Relay or eWorkbenchSeatOwner.Formation) throw Conflict("此席位由联调或编队写入");
+        if (Seat.Owner == eWorkbenchSeatOwner.Relay || Seat.Owner == eWorkbenchSeatOwner.Formation && Group.FormationRunId is null)
+            throw Conflict("此席位由联调或编队写入");
     }
 
     private async Task<WorkbenchSendRequest> ValidateModelThinkingAsync(WorkbenchSeatSession Seat, WorkbenchSendRequest Request, CancellationToken Cancellation)
@@ -1194,8 +1199,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                 {
                     if (FormationRunId is not null)
                     {
-                        if (MemberId is null) throw Conflict("工作台席位未关联编队统筹");
-                        TargetExternalId = await RequireFormationService().EnsureWorkbenchCoordinatorAsync(FormationRunId, MemberId, Seat.InstanceId, async () =>
+                        if (MemberId is null) throw Conflict("工作台席位未关联编队成员");
+                        TargetExternalId = await RequireFormationService().EnsureWorkbenchMemberAsync(FormationRunId, MemberId, Seat.InstanceId, async () =>
                         {
                             string Id = await CreateSessionAsync().ConfigureAwait(false);
                             lock (SeatGate)
@@ -1248,10 +1253,9 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                         {
                             var Run = ReadFormationRun(FormationRunId);
                             RequireWritableFormation(Run);
-                            CheckFormationWorkspace(Run!, Turn.Request.Cwd);
-                            var Member = Run!.MemberList.Find(Item => Item.Id == MemberId);
-                            if (Member is null || Member.Role != eFormationRole.Coordinator || Member.InstanceId != Seat.InstanceId || Member.SessionId != TargetExternalId)
-                                throw Conflict("原生统筹会话已变化 请重新发送");
+                            var Member = FormationService.RequireWorkbenchMember(Run!, MemberId!, Seat.InstanceId);
+                            if (Member.Role == eFormationRole.Coordinator) CheckFormationWorkspace(Run!, Turn.Request.Cwd);
+                            if (Member.SessionId != TargetExternalId) throw Conflict("原生席位会话已变化 请重新发送");
                             return Dispatch();
                         }
                     }
@@ -1275,7 +1279,7 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                         return true;
                     });
                     PublishEvents(EventList);
-                    if (FormationRunId is not null && Seat.Provider != eWorkbenchProviderKind.Codex)
+                    if (FormationRunId is not null && Seat.Owner == eWorkbenchSeatOwner.Workbench && Seat.Provider != eWorkbenchProviderKind.Codex)
                         Activation = RequireFormationService().BeginWorkbenchActivation(FormationRunId, MemberId!, Seat.InstanceId,
                             TargetExternalId, Turn.Request.ClientRequestId);
                     Turn.DispatchStarted = true;
@@ -1283,7 +1287,8 @@ public sealed partial class WorkbenchGatewayServer : IWorkbenchGateway
                         : Turn.Request with { AgentInstructions = FollowUpInstructions(Turn.QuestionToken, Turn.Request.Prompt) };
                     if (Activation is not null)
                         Request = Request with { AgentInstructions = Activation.Prompt + "\n" + Request.AgentInstructions };
-                    return Provider.SendMessageAsync(Settings, Seat, Request, Event => RecordProviderEvent(Turn, Event), Turn.Token);
+                    return Provider.SendMessageAsync(Settings, createdHere ? Seat with { Owner = eWorkbenchSeatOwner.Workbench } : Seat,
+                        Request, Event => RecordProviderEvent(Turn, Event), Turn.Token);
                 }
             }
             catch (OperationCanceledException Error)

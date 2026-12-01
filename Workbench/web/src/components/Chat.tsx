@@ -530,7 +530,8 @@ const Composer = memo(function Composer({ workbench, seat, target, transcript, o
   const receipt = transcript.receipts.at(-1)
   const current = pendingReceipt(transcript.receipts)
   const active = seat.running || !!current
-  const readOnly = seat.owner === 'formation' || seat.owner === 'relay'
+  const readOnly = seat.nativeFormationSeat ||
+    seat.owner === 'relay' || (seat.owner === 'formation' && !seat.formationMemberId)
   const permissionMode = draft.permissionMode ?? seat.permissionMode ?? legacyPermission ?? defaultPermissionMode
   const savedModel = baseModelSelection(target, seat.model || '')
   const model = draft.model ?? savedModel.model

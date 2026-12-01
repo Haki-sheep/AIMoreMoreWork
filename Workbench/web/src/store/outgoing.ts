@@ -55,7 +55,7 @@ export function pendingFollowUpQuestion(transcript?: Transcript) {
 }
 
 export function editableStoppedMessage(seat: WorkbenchSeatSession, transcript: Transcript | undefined, outgoing: OutgoingSeat) {
-  if (!transcript || seat.running || seat.owner === 'formation' || seat.owner === 'relay' || outgoing.sending ||
+  if (!transcript || seat.running || seat.nativeFormationSeat || seat.owner === 'relay' || outgoing.sending ||
     outgoing.awaiting || outgoing.steerAwaiting || outgoing.optimistic.length || outgoing.delivery ||
     deliveryIsLocked(transcript) || pendingReceipt(transcript.receipts)) return
   let index = transcript.items.length - 1

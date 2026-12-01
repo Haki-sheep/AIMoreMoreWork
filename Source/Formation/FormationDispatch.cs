@@ -25,6 +25,7 @@ public sealed partial class FormationService
         DispatchPlan Plan;
         try
         {
+            lock (Workbench.WorkbenchLeaseRegistry.ReservationGate)
             Plan = Store.Update(Database =>
             {
                 var Run = FormationStore.RequireRun(Database, RunId);
@@ -50,6 +51,12 @@ public sealed partial class FormationService
                 ValidateMember(Target, Controller);
                 bool native = Target.DispatchMode == eFormationDispatchMode.Native;
                 bool Self = Kind == eFormationAttemptKind.Execute && Target.Id == Controller.Id;
+                if (!Self && !native)
+                {
+                    if (Target.SessionId.Length == 0 && Run.EventList.Any(Event => Event.Kind == "member_create:" + Target.Id) ||
+                        Workbench.WorkbenchLeaseRegistry.IsHeldByWorkbench(Target.InstanceId, Target.SessionId))
+                        throw new FormationWaitException("工作台正在使用该席位 请等待本轮结束");
+                }
                 if (Self && Caller.IsOperator) throw new InvalidOperationException("统筹接管轮次须由真实统筹会话领取");
                 if (!Self && !native && (Agents is null || Relay is null)) throw new InvalidOperationException("当前未启用真实联调派发");
                 var ActiveList = Database.RunList.SelectMany(Item => Item.TaskList).SelectMany(Item => Item.AttemptList).Where(CountsDispatchCapacity).ToList();
