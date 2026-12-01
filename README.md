@@ -7,7 +7,7 @@ MieDeck 是一个 Windows 桌面工作台。你可以把同一个项目里开着
 
 ## 下载和启动
 
-1. 到 [GitHub Releases](https://github.com/Haki-sheep/AIMoreMoreWork/releases) 下载 `AIMoreMoreWork-2.0.0-win-x64.zip`，完整解压。
+1. 到 [GitHub Releases](https://github.com/Haki-sheep/AIMoreMoreWork/releases) 下载 `AIMoreMoreWork-2.1.0-win-x64.zip`，完整解压。
 2. 在 64 位 Windows 上准备 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0) 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/#download-section)。
 3. 打开 `CodexInstanceManager.exe`，进入工作台，点「添加工作区」，选你的项目文件夹。登录要使用的 AI 工具后，就可以选它开始聊天。
 
