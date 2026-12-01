@@ -82,7 +82,8 @@ public sealed class MainForm : Form
         VisibleChanged += (_, _) => { if (!Visible) MainTabs.ReleaseBackground(); };
 
         var TrayMenu = new ContextMenuStrip();
-        TrayMenu.Items.Add("打开工作台", null, (_, _) => SafeAction(ShowWorkbench));
+        TrayMenu.Items.Add("显示MieDuck", null, (_, _) => SafeAction(ShowWorkbench));
+        TrayMenu.Items.Add("打开简易实例管理器", null, (_, _) => SafeAction(ShowInstanceManager));
         TrayMenu.Items.Add("刷新实例状态", null, async (_, _) => await RefreshRunningAsync());
         TrayMenu.Items.Add("退出", null, (_, _) => { AllowExit = true; Close(); });
         TrayIcon.Icon = AppIcon;
@@ -201,7 +202,7 @@ public sealed class MainForm : Form
         if (Command == "legacy-manager") { ShowManager(); return; }
         if (Command == "relay") { ShowFormationPage(); ShowManager(); return; }
         if (Command == "harness") { ShowHarnessPage(); ShowManager(); return; }
-        if (Command == "collaboration") { ShowAgentPage(); ShowManager(); return; }
+        if (Command == "collaboration") { ShowInstanceManager(); return; }
         if (Command == "library") { ShowLibraryPage(); ShowManager(); return; }
         var Profile = Settings.InstanceList.FirstOrDefault(Item => Item.Id == Command) ?? throw new InvalidOperationException("找不到指定实例 " + Command);
         ShowAgentPage();
@@ -229,6 +230,12 @@ public sealed class MainForm : Form
             WorkbenchWindow = new WorkbenchForm(Workbench, Settings.DarkMode, LocalNow);
         if (!WorkbenchWindow.Visible && !Visible) RefreshOpeningIcon();
         WorkbenchWindow.ShowAndFocus();
+    }
+
+    private void ShowInstanceManager()
+    {
+        ShowAgentPage();
+        ShowManager();
     }
 
     private void ShowManager()
