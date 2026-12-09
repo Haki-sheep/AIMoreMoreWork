@@ -1,5 +1,8 @@
 # MieDeck / AIMoreMoreWork
 
+> [!NOTE]
+> 本项目已停止维护并归档，仓库内容保持只读供参考。如需更完善的多 Agent 桌面工作台，推荐直接使用 [T3 Code](https://github.com/pingdotgg/t3code)。
+
 MieDeck 是一个 Windows 桌面工作台。你可以把同一个项目里开着的多个 AI 会话放在一起聊，也可以让一个 AI 拆任务、另一个写代码、再交给第三个审查。
 
 - 按项目整理会话，管理多个 Codex 实例，在工作台里继续聊天、看任务进度和上下文用量。
